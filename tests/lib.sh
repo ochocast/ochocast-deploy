@@ -1,0 +1,91 @@
+# Shared by tests/compose.sh and tests/k3d.sh. Callers set $host, $base and $tmp before calling.
+fails=0
+# ffmpeg 8.1 (WHIP output, x264, Opus) to make test videos and publish test lives. Not 8.0: its WHIP
+# output sometimes draws a negative SSRC and refuses to start.
+ffmpeg_image=jrottenberg/ffmpeg:8.1-alpine@sha256:3ab1c371ad3e734e7a31a3219e6a75120f1106c776b291db1bfc2d20158cd73e
+ok()  { echo "  ok    $1"; }
+bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
+
+# The site and its storage (s3.<host>: the browser uploads video parts there with signed URLs).
+curl_() { curl -s --resolve "$host:80:127.0.0.1" --resolve "s3.$host:80:127.0.0.1" "$@"; }
+# curl drops the Secure cookies Keycloak sets over plain http; keep them by hand. Body on stdout, headers in $tmp/h.
+kc() {
+  curl_ -D "$tmp/h" -H "Cookie: $(paste -sd';' "$tmp/cookies" 2>/dev/null)" "$@"
+  tr -d '\r' <"$tmp/h" | sed -n 's/^[Ss]et-[Cc]ookie: \([^=]*=[^;]*\).*/\1/p' >>"$tmp/cookies"
+}
+
+# Registers a new user on the ochocast realm's login page (authorization code + PKCE, no browser)
+# and sets $token to its access token.
+register_token() {
+  local verifier challenge auth page reg form action pw loc code
+  verifier=$(openssl rand -hex 32)
+  challenge=$(printf %s "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d =)
+  auth="$base/auth/realms/ochocast/protocol/openid-connect"
+  page=$(kc "$auth/auth?client_id=ochocast&redirect_uri=$base&response_type=code&scope=openid&code_challenge=$challenge&code_challenge_method=S256")
+  reg=$(grep -o 'href="[^"]*registration[^"]*"' <<<"$page" | head -1 | sed 's/^href="//; s/"$//; s/&amp;/\&/g')
+  [ -n "$reg" ] && ok "login page offers Register" || bad "no Register link"
+  form=$(kc "$base$reg")
+  action=$(grep -o 'action="[^"]*"' <<<"$form" | head -1 | sed 's/^action="//; s/"$//; s/&amp;/\&/g')
+  pw=$(openssl rand -hex 16)
+  kc -o /dev/null "$action" \
+    --data-urlencode username=smoketest --data-urlencode "password=$pw" \
+    --data-urlencode "password-confirm=$pw" --data-urlencode email=smoke@example.org \
+    --data-urlencode firstName=Smoke --data-urlencode lastName=Test
+  loc=$(tr -d '\r' <"$tmp/h" | sed -n 's/^[Ll]ocation: //p')
+  code=$(grep -o 'code=[^&]*' <<<"$loc" | head -1 | cut -d= -f2)
+  [ -n "$code" ] && ok "registration redirected back with a code" || bad "no code in redirect: $loc"
+  curl_ "$auth/token" -d grant_type=authorization_code -d client_id=ochocast -d "code=$code" \
+    -d "redirect_uri=$base" -d "code_verifier=$verifier" >"$tmp/tokens"
+  token=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' "$tmp/tokens")
+  [ -n "$token" ] && ok "token issued" || bad "no access token"
+}
+
+# Renews $token with the refresh token from register_token (access tokens last a few minutes).
+renew_token() {
+  local refresh
+  refresh=$(sed -n 's/.*"refresh_token":"\([^"]*\)".*/\1/p' "$tmp/tokens")
+  curl_ "$base/auth/realms/ochocast/protocol/openid-connect/token" -d grant_type=refresh_token -d client_id=ochocast \
+    -d "refresh_token=$refresh" >"$tmp/tokens"
+  token=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' "$tmp/tokens")
+}
+
+# Uploads a video the way the frontend does: open a multipart upload, sign each part with its
+# SHA-256, PUT the parts straight to S3, then complete. Sets $vid; says on stderr what failed.
+upload_video() { # upload_video <file> <title>
+  local f=$1 size resp id part_size n i sign url
+  local -a hdr
+  size=$(wc -c <"$f" | tr -d ' ')
+  resp=$(curl_ -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$base/api/video-uploads" \
+    -d "$(printf '{"filename":"%s","size":%s}' "$(basename "$f")" "$size")")
+  id=$(jq -r '.id // empty' <<<"$resp"); part_size=$(jq -r '.partSize // empty' <<<"$resp")
+  vid=
+  [ -n "$id" ] || { echo "  upload create: $resp" >&2; return 1; }
+  n=$(( (size + part_size - 1) / part_size ))
+  for i in $(seq 1 "$n"); do
+    dd if="$f" of="$tmp/part" bs="$part_size" skip=$((i - 1)) count=1 2>/dev/null
+    sign=$(curl_ -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$base/api/video-uploads/$id/parts/$i" \
+      -d "$(printf '{"checksum":"%s"}' "$(openssl dgst -sha256 -binary "$tmp/part" | openssl base64 -A)")")
+    url=$(jq -r '.url // empty' <<<"$sign")
+    [ -n "$url" ] || { echo "  upload sign: $sign" >&2; return 1; }
+    hdr=()
+    while IFS= read -r h; do [ -n "$h" ] && hdr+=(-H "$h"); done < <(jq -r '.headers // {} | to_entries[] | "\(.key): \(.value)"' <<<"$sign")
+    curl_ -o "$tmp/put" -w '%{http_code}' -X PUT --data-binary "@$tmp/part" ${hdr[@]+"${hdr[@]}"} "$url" | grep -q '^200$' \
+      || { echo "  upload PUT part $i: $(cat "$tmp/put")" >&2; return 1; }
+  done
+  resp=$(curl_ -H "Authorization: Bearer $token" "$base/api/video-uploads/$id/complete" -F "title=$2" -F description=smoke)
+  [ "$(jq -r '.id // empty' <<<"$resp")" = "$id" ] || { echo "  upload complete: $resp" >&2; return 1; }
+  vid=$id
+}
+
+# A 2-second test video in $tmp/t.mp4.
+make_test_video() {
+  docker run --rm -v "$tmp:/out" "$ffmpeg_image" -loglevel error -y \
+    -f lavfi -i testsrc=duration=2:size=320x240:rate=25 -pix_fmt yuv420p /out/t.mp4 >/dev/null 2>&1
+}
+
+# Asks the API for $vid's media URL and downloads it: true when it is the uploaded file, unchanged.
+video_plays() {
+  local url
+  url=$(curl_ -H "Authorization: Bearer $token" "$base/api/videos/media/$vid")
+  curl_ -o "$tmp/got.mp4" "$url" && cmp -s "$tmp/got.mp4" "$tmp/t.mp4"
+}

@@ -1,0 +1,114 @@
+{{- if .Values.networkPolicy.enabled -}}
+{{- $sel := dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/name" .Chart.Name -}}
+{{- /* Ports other than 80/443 written in the URLs of the services the pods call. */ -}}
+{{- $urlPorts := list -}}
+{{- range (list .Values.objectStorage.endpoint (include "ochocast.oidcServerUrl" .) (include "ochocast.sfuUrl" .) .Values.backend.recordingUrl) -}}
+{{- $p := regexFind ":[0-9]+$" (urlParse .).host | trimPrefix ":" -}}
+{{- if and $p (not (has $p (list "80" "443"))) -}}
+{{- $urlPorts = append $urlPorts $p | uniq -}}
+{{- end -}}
+{{- end -}}
+# Deny everything around the release, then open what each component needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-default-deny
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $sel | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-from-ingress-controller
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [frontend, backend, sfu-controlplane, keycloak] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}
+---
+# The release's own pods talk to each other: backend and Keycloak to PostgreSQL, backend and
+# recorder to each other, and the helm test pod to everything.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-within-release
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $sel | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $sel | nindent 14 }}
+---
+# Outbound: DNS, the release's own pods, the ingress controller (public URLs that come back into the
+# cluster, such as the bundled Keycloak), and HTTP(S)/PostgreSQL to external services (Keycloak, S3,
+# managed database, Scaleway API), plus any port written in their URLs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-egress
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $sel | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $sel | nindent 14 }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}
+    - ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 80 }
+        {{- if eq .Values.postgresql.mode "external" }}
+        - { protocol: TCP, port: {{ .Values.postgresql.external.port }} }
+        {{- end }}
+        {{- range $urlPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+{{- if .Values.recorder.enabled }}
+---
+# The recorder receives each live as a WebRTC viewer: UDP media from the SFU workers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-recorder-media
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "recorder") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - { protocol: UDP }
+{{- end }}
+{{- end }}

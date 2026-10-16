@@ -1,0 +1,44 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$OCHOCAST_SCHEME}://{$OCHOCAST_HOST} {
+	# The Keycloak admin console and the master realm (admin logins) are only served on the
+	# local port 8081 (see README).
+	@admin path /auth/admin /auth/admin/* /auth/realms/master /auth/realms/master/*
+	handle @admin {
+		respond 403
+	}
+	handle /auth/* {
+		reverse_proxy keycloak:8080
+	}
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+	# The chat client opens socket.io on the same host as the page.
+	handle /socket.io/* {
+		reverse_proxy backend:8080
+	}
+	handle {
+		reverse_proxy frontend:80
+	}
+}
+
+# Browsers download and upload files with pre-signed URLs, so storage needs its own public name.
+# SeaweedFS sends no CORS headers: the site's pages upload video parts here and read each part's ETag.
+{$OCHOCAST_SCHEME}://s3.{$OCHOCAST_HOST} {
+	header Access-Control-Allow-Origin "{$OCHOCAST_SCHEME}://{$OCHOCAST_HOST}"
+	header Access-Control-Expose-Headers "ETag"
+	@preflight method OPTIONS
+	handle @preflight {
+		header Access-Control-Allow-Methods "GET, HEAD, PUT"
+		header Access-Control-Allow-Headers "*"
+		header Access-Control-Max-Age "3000"
+		respond 204
+	}
+	handle {
+		reverse_proxy s3:9000
+	}
+}
+
+import /etc/caddy/sites/*.caddy

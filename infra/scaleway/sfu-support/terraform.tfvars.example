@@ -1,0 +1,6 @@
+project_id                = "00000000-0000-0000-0000-000000000000"
+zone                      = "fr-par-1"
+environment               = "production"
+controlplane_source_cidrs = ["203.0.113.10/32", "203.0.113.11/32"]
+dns_zone                  = "example.org"
+turn_admin_cidrs          = []

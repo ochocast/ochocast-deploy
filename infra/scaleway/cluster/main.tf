@@ -1,0 +1,247 @@
+# Talos Linux Kubernetes cluster on Scaleway Instances.
+# Ingress-nginx runs with hostNetwork on every node (see ../platform), so nodes accept 80/443 from anywhere.
+# The Kubernetes and Talos APIs only accept var.admin_cidrs. NodePorts are not exposed.
+
+locals {
+  tags = [var.cluster_name, "environment:${var.environment}", "talos", "ochocast"]
+
+  # First control plane node is the API endpoint. With several control planes, put a load
+  # balancer or a DNS name in front and change this endpoint before the first apply.
+  endpoint_ip = scaleway_instance_ip.controlplane[0].address
+
+  common_patch = {
+    machine = {
+      install = { disk = var.talos_install_disk, wipe = true }
+      network = { interfaces = [{ interface = "eth0", dhcp = true }] }
+    }
+    cluster = var.cni == "none" ? { network = { cni = { name = "none" } } } : {}
+  }
+}
+
+resource "scaleway_vpc_private_network" "main" {
+  name = "${var.cluster_name}-network"
+  ipv4_subnet {
+    subnet = var.private_network_cidr
+  }
+  tags = local.tags
+}
+
+resource "scaleway_instance_security_group" "controlplane" {
+  name                    = "${var.cluster_name}-controlplane"
+  inbound_default_policy  = "drop"
+  outbound_default_policy = "accept"
+
+  dynamic "inbound_rule" {
+    for_each = var.admin_cidrs
+    content {
+      action   = "accept"
+      protocol = "TCP"
+      port     = 6443
+      ip_range = inbound_rule.value
+    }
+  }
+  dynamic "inbound_rule" {
+    for_each = var.admin_cidrs
+    content {
+      action   = "accept"
+      protocol = "TCP"
+      port     = 50000
+      ip_range = inbound_rule.value
+    }
+  }
+  inbound_rule {
+    action   = "accept"
+    protocol = "TCP"
+    port     = 80
+    ip_range = "0.0.0.0/0"
+  }
+  inbound_rule {
+    action   = "accept"
+    protocol = "TCP"
+    port     = 443
+    ip_range = "0.0.0.0/0"
+  }
+  # Node-to-node traffic (etcd, kubelet, trustd, overlay) stays on the private network.
+  inbound_rule {
+    action   = "accept"
+    protocol = "ANY"
+    ip_range = var.private_network_cidr
+  }
+
+  tags = concat(local.tags, ["controlplane"])
+}
+
+resource "scaleway_instance_security_group" "worker" {
+  name                    = "${var.cluster_name}-worker"
+  inbound_default_policy  = "drop"
+  outbound_default_policy = "accept"
+
+  dynamic "inbound_rule" {
+    for_each = var.admin_cidrs
+    content {
+      action   = "accept"
+      protocol = "TCP"
+      port     = 50000
+      ip_range = inbound_rule.value
+    }
+  }
+  inbound_rule {
+    action   = "accept"
+    protocol = "TCP"
+    port     = 80
+    ip_range = "0.0.0.0/0"
+  }
+  inbound_rule {
+    action   = "accept"
+    protocol = "TCP"
+    port     = 443
+    ip_range = "0.0.0.0/0"
+  }
+  inbound_rule {
+    action   = "accept"
+    protocol = "ANY"
+    ip_range = var.private_network_cidr
+  }
+
+  tags = concat(local.tags, ["worker"])
+}
+
+resource "scaleway_instance_ip" "controlplane" {
+  count = var.controlplane_count
+}
+
+resource "scaleway_instance_ip" "worker" {
+  count = var.worker_count
+}
+
+resource "scaleway_block_volume" "controlplane_ephemeral" {
+  count      = var.controlplane_count
+  name       = "${var.cluster_name}-controlplane-${count.index + 1}-ephemeral"
+  iops       = 5000
+  size_in_gb = var.ephemeral_disk_gb
+  tags       = local.tags
+}
+
+resource "scaleway_block_volume" "worker_ephemeral" {
+  count      = var.worker_count
+  name       = "${var.cluster_name}-worker-${count.index + 1}-ephemeral"
+  iops       = 5000
+  size_in_gb = var.ephemeral_disk_gb
+  tags       = local.tags
+}
+
+resource "scaleway_instance_server" "controlplane" {
+  count             = var.controlplane_count
+  name              = "${var.cluster_name}-controlplane-${count.index + 1}"
+  type              = var.controlplane_type
+  image             = var.talos_image_id
+  ip_id             = scaleway_instance_ip.controlplane[count.index].id
+  security_group_id = scaleway_instance_security_group.controlplane.id
+
+  root_volume {
+    size_in_gb            = var.root_disk_gb
+    delete_on_termination = true
+  }
+  additional_volume_ids = [scaleway_block_volume.controlplane_ephemeral[count.index].id]
+
+  private_network {
+    pn_id = scaleway_vpc_private_network.main.id
+  }
+
+  tags = concat(local.tags, ["controlplane"])
+}
+
+resource "scaleway_instance_server" "worker" {
+  count             = var.worker_count
+  name              = "${var.cluster_name}-worker-${count.index + 1}"
+  type              = var.worker_type
+  image             = var.talos_image_id
+  ip_id             = scaleway_instance_ip.worker[count.index].id
+  security_group_id = scaleway_instance_security_group.worker.id
+
+  root_volume {
+    size_in_gb            = var.root_disk_gb
+    delete_on_termination = true
+  }
+  additional_volume_ids = [scaleway_block_volume.worker_ephemeral[count.index].id]
+
+  private_network {
+    pn_id = scaleway_vpc_private_network.main.id
+  }
+
+  tags = concat(local.tags, ["worker"])
+}
+
+resource "talos_machine_secrets" "this" {
+  talos_version = var.talos_version
+}
+
+data "talos_machine_configuration" "controlplane" {
+  cluster_name       = var.cluster_name
+  machine_type       = "controlplane"
+  cluster_endpoint   = "https://${local.endpoint_ip}:6443"
+  machine_secrets    = talos_machine_secrets.this.machine_secrets
+  talos_version      = var.talos_version
+  kubernetes_version = var.kubernetes_version
+
+  config_patches = [
+    yamlencode(local.common_patch),
+    yamlencode({
+      cluster = {
+        allowSchedulingOnControlPlanes = true
+        apiServer = {
+          certSANs = concat(["127.0.0.1"], scaleway_instance_ip.controlplane[*].address)
+        }
+      }
+    }),
+  ]
+}
+
+data "talos_machine_configuration" "worker" {
+  cluster_name       = var.cluster_name
+  machine_type       = "worker"
+  cluster_endpoint   = "https://${local.endpoint_ip}:6443"
+  machine_secrets    = talos_machine_secrets.this.machine_secrets
+  talos_version      = var.talos_version
+  kubernetes_version = var.kubernetes_version
+  config_patches     = [yamlencode(local.common_patch)]
+}
+
+resource "talos_machine_configuration_apply" "controlplane" {
+  count                       = var.controlplane_count
+  depends_on                  = [scaleway_instance_server.controlplane]
+  client_configuration        = talos_machine_secrets.this.client_configuration
+  machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
+  node                        = scaleway_instance_ip.controlplane[count.index].address
+  endpoint                    = scaleway_instance_ip.controlplane[count.index].address
+}
+
+resource "talos_machine_bootstrap" "this" {
+  depends_on           = [talos_machine_configuration_apply.controlplane]
+  client_configuration = talos_machine_secrets.this.client_configuration
+  node                 = local.endpoint_ip
+  endpoint             = local.endpoint_ip
+}
+
+resource "talos_machine_configuration_apply" "worker" {
+  count                       = var.worker_count
+  depends_on                  = [talos_machine_bootstrap.this, scaleway_instance_server.worker]
+  client_configuration        = talos_machine_secrets.this.client_configuration
+  machine_configuration_input = data.talos_machine_configuration.worker.machine_configuration
+  node                        = scaleway_instance_ip.worker[count.index].address
+  endpoint                    = scaleway_instance_ip.worker[count.index].address
+}
+
+resource "talos_cluster_kubeconfig" "this" {
+  depends_on           = [talos_machine_bootstrap.this]
+  client_configuration = talos_machine_secrets.this.client_configuration
+  node                 = local.endpoint_ip
+  endpoint             = local.endpoint_ip
+}
+
+data "talos_client_configuration" "this" {
+  cluster_name         = var.cluster_name
+  client_configuration = talos_machine_secrets.this.client_configuration
+  endpoints            = scaleway_instance_ip.controlplane[*].address
+  nodes                = concat(scaleway_instance_ip.controlplane[*].address, scaleway_instance_ip.worker[*].address)
+}

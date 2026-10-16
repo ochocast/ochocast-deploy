@@ -1,0 +1,48 @@
+{
+  "realm": "ochocast",
+  "enabled": true,
+  "sslRequired": "${KEYCLOAK_SSL_REQUIRED}",
+  "registrationAllowed": true,
+  "loginWithEmailAllowed": true,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "clients": [
+    {
+      "clientId": "ochocast",
+      "name": "Ochocast web app",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "rootUrl": "${OCHOCAST_PUBLIC_URL}",
+      "redirectUris": ["${OCHOCAST_PUBLIC_URL}/*"],
+      "webOrigins": ["${OCHOCAST_PUBLIC_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${OCHOCAST_PUBLIC_URL}/*"
+      }
+    },
+    {
+      "clientId": "nest-back",
+      "name": "Ochocast API",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KC_BACKEND_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "recorder",
+      "enabled": true,
+      "email": "recorder@ochocast.invalid",
+      "emailVerified": true,
+      "firstName": "Live",
+      "lastName": "Recorder",
+      "credentials": [{ "type": "password", "value": "${KC_RECORDER_PASSWORD}", "temporary": false }]
+    }
+  ]
+}

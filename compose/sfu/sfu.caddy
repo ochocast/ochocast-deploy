@@ -1,0 +1,4 @@
+# Streamers (WHIP) and viewers reach the SFU control plane on its own name.
+{$OCHOCAST_SCHEME}://sfu.{$OCHOCAST_HOST} {
+	reverse_proxy sfu-controlplane:8090
+}

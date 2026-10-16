@@ -1,0 +1,48 @@
+#cloud-config
+package_update: true
+package_upgrade: false
+
+packages:
+  - ca-certificates
+  - coturn
+
+write_files:
+  - path: /etc/default/coturn
+    owner: root:root
+    permissions: "0644"
+    content: |
+      TURNSERVER_ENABLED=1
+
+  - path: /etc/turnserver.conf
+    # write_files runs before packages are installed, so the coturn group does
+    # not exist yet on a fresh image. Root can create the restricted file and
+    # the daemon reads it before dropping privileges.
+    owner: root:root
+    permissions: "0640"
+    content: |
+      listening-port=3478
+      external-ip=${external_ip}
+      realm=${turn_fqdn}
+      server-name=${turn_fqdn}
+
+      fingerprint
+      lt-cred-mech
+      user=${turn_username}:${turn_password}
+      stale-nonce=600
+
+      min-port=${relay_min_port}
+      max-port=${relay_max_port}
+
+      no-cli
+      no-multicast-peers
+      no-tls
+      no-dtls
+      simple-log
+      log-file=stdout
+
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, coturn]
+  - [systemctl, is-active, --quiet, coturn]
+
+final_message: "Ochocast Coturn is ready"

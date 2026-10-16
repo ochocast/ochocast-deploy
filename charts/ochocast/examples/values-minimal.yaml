@@ -1,0 +1,14 @@
+# Smallest useful install: PostgreSQL and Keycloak run inside the release, the storage is yours,
+# no live streaming. Create the storage Secret first:
+#   kubectl create secret generic ochocast-s3 --from-literal=accessKey=... --from-literal=secretKey=...
+# Images: the public ones this repository publishes (chart defaults).
+host: live.example.org
+
+objectStorage:
+  endpoint: https://s3.example.org
+  region: us-east-1
+  existingSecret: ochocast-s3
+
+ingress:
+  tls:
+    clusterIssuer: letsencrypt

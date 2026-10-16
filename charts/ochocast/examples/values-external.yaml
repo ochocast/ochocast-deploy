@@ -1,0 +1,51 @@
+# Everything external: managed PostgreSQL, S3, your Keycloak, and an SFU you run on a VM
+# (for example compose/sfu.yml). Nothing stateful lives in the cluster.
+host: live.example.org
+
+image:
+  registry: ghcr.io/your-org
+  tag: "1.0.0"
+  pullSecrets:
+    - name: registry-credentials
+
+postgresql:
+  mode: external
+  external:
+    host: db.example.org
+    port: 5432
+    database: ochocast
+    username: ochocast
+    existingSecret: ochocast-db       # key: password
+
+objectStorage:
+  endpoint: https://s3.eu-west-3.amazonaws.com
+  region: eu-west-3
+  existingSecret: ochocast-s3         # keys: accessKey, secretKey
+  buckets:
+    media: example-ochocast-media
+    miniature: example-ochocast-miniature
+    profilePicture: example-ochocast-profile-picture
+    branding: example-ochocast-branding
+
+oidc:
+  mode: external
+  serverUrl: https://auth.example.org
+  realm: ochocast
+  existingSecret: ochocast-oidc       # key: clientSecret
+
+sfu:
+  mode: external
+  external:
+    url: https://sfu.example.org
+
+backend:
+  replicas: 1
+  recordingUrl: http://recorder.internal.example.org:8080
+
+ingress:
+  className: nginx
+  tls:
+    clusterIssuer: letsencrypt
+
+networkPolicy:
+  enabled: true

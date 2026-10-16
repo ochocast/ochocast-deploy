@@ -1,0 +1,150 @@
+{{- if eq .Values.oidc.mode "bundled" -}}
+{{- $name := printf "%s-keycloak" (include "ochocast.fullname" .) -}}
+{{- $kc := .Values.oidc.bundled -}}
+{{- if not .Values.oidc.existingSecret }}
+---
+{{ include "ochocast.generatedSecret" (dict "root" . "name" (include "ochocast.oidc.secretName" .) "component" "keycloak" "keys" (list "clientSecret")) }}
+{{- end }}
+{{- if not $kc.existingSecret }}
+---
+{{ include "ochocast.generatedSecret" (dict "root" . "name" (include "ochocast.keycloak.secretName" .) "component" "keycloak" "keys" (list "adminPassword" "recorderPassword")) }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-realm
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+data:
+  # Imported on Keycloak's first start only; later changes go through the admin console.
+  ochocast-realm.json: |
+    {{- .Files.Get "files/ochocast-realm.json" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  # One Keycloak updates its database schema on start: never two at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Keycloak lives in its own schema of the application database.
+        - name: create-schema
+          image: {{ .Values.postgresql.bundled.image | quote }}
+          command: ["sh", "-c", "until pg_isready -q; do sleep 2; done; psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS keycloak'"]
+          env:
+            - { name: PGHOST, value: {{ include "ochocast.pg.host" . | quote }} }
+            - { name: PGPORT, value: {{ include "ochocast.pg.port" . | quote }} }
+            - { name: PGDATABASE, value: {{ include "ochocast.pg.database" . | quote }} }
+            - { name: PGUSER, value: {{ include "ochocast.pg.username" . | quote }} }
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.pg.secretName" . }}
+                  key: {{ include "ochocast.pg.secretKey" . }}
+      containers:
+        - name: keycloak
+          image: {{ $kc.image | quote }}
+          args: ["start", "--import-realm"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: management, containerPort: 9000 }
+          env:
+            - { name: KC_DB, value: postgres }
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://%s:%s/%s" (include "ochocast.pg.host" .) (include "ochocast.pg.port" .) (include "ochocast.pg.database" .) | quote }}
+            - { name: KC_DB_SCHEMA, value: keycloak }
+            - { name: KC_DB_USERNAME, value: {{ include "ochocast.pg.username" . | quote }} }
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.pg.secretName" . }}
+                  key: {{ include "ochocast.pg.secretKey" . }}
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HTTP_RELATIVE_PATH, value: /auth }
+            - { name: KC_PROXY_HEADERS, value: xforwarded }
+            - { name: KC_HOSTNAME, value: {{ include "ochocast.oidcServerUrl" . | quote }} }
+            # The admin console answers only through kubectl port-forward (see NOTES).
+            - { name: KC_HOSTNAME_ADMIN, value: "http://localhost:8080/auth" }
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin }
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ include "ochocast.keycloak.secretName" . }}, key: adminPassword }
+            # Substituted into the realm file on the first import.
+            - { name: OCHOCAST_PUBLIC_URL, value: {{ include "ochocast.publicUrl" . | quote }} }
+            - { name: KEYCLOAK_SSL_REQUIRED, value: {{ ternary "external" "none" .Values.ingress.tls.enabled | quote }} }
+            - name: KC_BACKEND_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ include "ochocast.oidc.secretName" . }}, key: clientSecret }
+            - name: KC_RECORDER_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ include "ochocast.keycloak.secretName" . }}, key: recorderPassword }
+          # The first start creates the schema and imports the realm: give it a few minutes.
+          startupProbe:
+            httpGet: { path: /auth/health/started, port: management }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /auth/health/ready, port: management }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /auth/health/live, port: management }
+            periodSeconds: 20
+          resources:
+            {{- toYaml $kc.resources | nindent 12 }}
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+      volumes:
+        - name: realm
+          configMap:
+            name: {{ $name }}-realm
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

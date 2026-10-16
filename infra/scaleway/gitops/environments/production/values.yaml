@@ -1,0 +1,56 @@
+# Production. Fill from the outputs of ../../../datastores and ../../../sfu-support.
+# The Secrets named below come from ./sealed (see docs/operations.md, "Secrets", at the repository root).
+host: live.example.org
+
+# Images: the public ones this repository publishes (chart defaults). The tag is the commit checked on staging
+# (README: "Deploying a new version").
+image:
+  tag: "88af2ede0b21aadde59d3e6dcb91479ef121f834"
+
+postgresql:
+  mode: external
+  external:
+    host: 10.10.1.10                # datastores output db_host
+    port: 5432
+    database: ochocast_production
+    username: ochocast_production
+    existingSecret: ochocast-db
+
+objectStorage:
+  endpoint: https://s3.fr-par.scw.cloud
+  region: fr-par
+  existingSecret: ochocast-s3
+  buckets:
+    media: example-ochocast-production-media
+    miniature: example-ochocast-production-miniature
+    profilePicture: example-ochocast-production-profile-picture
+    branding: example-ochocast-production-branding
+
+# Keycloak runs in the release, one per environment (its own users). Argo CD renders with
+# "helm template", so its generated Secrets would change on every sync: they come from ./sealed.
+oidc:
+  existingSecret: ochocast-oidc     # key: clientSecret
+  bundled:
+    existingSecret: ochocast-keycloak  # keys: adminPassword, recorderPassword
+
+recorder:
+  enabled: true
+  persistence:
+    enabled: false                  # the reference cluster has no StorageClass
+
+sfu:
+  mode: scaleway
+  scaleway:
+    host: sfu.example.org
+    credentialsSecret: sfu-controlplane
+    workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
+    managedTag: sfu-worker-production
+    persistence:
+      enabled: false                # the reference cluster has no StorageClass
+
+ingress:
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "128k"
+  tls:
+    clusterIssuer: letsencrypt

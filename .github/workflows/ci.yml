@@ -1,0 +1,112 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Actions are pinned to commits (a tag can be moved); the comment names the release.
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - run: tests/chart.sh
+
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [cluster, datastores, sfu-support, modules/sfu-worker-security-group]
+    defaults:
+      run:
+        working-directory: infra/scaleway/${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: 1.11.6
+      - run: tofu fmt -check -recursive
+      - run: tofu init -backend=false -input=false
+      - run: tofu validate
+      - run: tofu test
+
+  compose:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: compose
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: ./gen-secrets.sh
+      - run: docker compose config --quiet
+      - run: docker compose -f docker-compose.yml -f sfu.yml config --quiet
+
+  compose-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The application commit the template is tested with: appVersion in the chart.
+      - id: app
+        run: |
+          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ steps.app.outputs.commit }}
+          path: ochocast-src
+      - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
+
+  live-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: app
+        run: |
+          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ steps.app.outputs.commit }}
+          path: ochocast-src
+      - run: OCHOCAST_SRC=$PWD/ochocast-src tests/live.sh
+
+  chart-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: app
+        run: |
+          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ steps.app.outputs.commit }}
+          path: ochocast-src
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - run: |
+          sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
+          sudo chmod +x /usr/local/bin/k3d
+      # Built from the same commit as the published images, so the job does not depend on them.
+      - run: |
+          docker build -q -t ochocast-frontend:local ochocast-src/frontend
+          docker build -q -t ochocast-backend:local ochocast-src/backend
+          docker build -q -t ochocast-live-recorder:local ochocast-src/liveRecoder
+      - run: LOCAL_IMAGES=1 tests/k3d.sh
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      # The CLI, not gitleaks-action: the action needs a paid licence on organisation repositories.
+      - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0 git /repo --redact

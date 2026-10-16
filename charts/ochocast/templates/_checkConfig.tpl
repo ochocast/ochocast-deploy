@@ -1,0 +1,40 @@
+{{/* Fails the render with an explicit message when a required combination is missing. */}}
+{{- define "ochocast.checkConfig" -}}
+{{- $v := .Values -}}
+{{- if not $v.host -}}
+{{- fail "host is required: the public hostname, e.g. live.example.org" -}}
+{{- end -}}
+{{- if not $v.image.registry -}}
+{{- fail "image.registry is required: leave the default (public images) or set the registry holding your own builds (docs/operations.md)" -}}
+{{- end -}}
+{{- if eq $v.postgresql.mode "external" -}}
+{{- if or (not $v.postgresql.external.host) (not $v.postgresql.external.existingSecret) -}}
+{{- fail "postgresql.mode=external needs postgresql.external.host and postgresql.external.existingSecret" -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not $v.objectStorage.endpoint) (not $v.objectStorage.existingSecret) -}}
+{{- fail "objectStorage.endpoint and objectStorage.existingSecret are required (any S3-compatible storage)" -}}
+{{- end -}}
+{{- if eq $v.oidc.mode "external" -}}
+{{- if or (not $v.oidc.serverUrl) (not $v.oidc.realm) (not $v.oidc.existingSecret) -}}
+{{- fail "oidc.mode=external needs oidc.serverUrl, oidc.realm and oidc.existingSecret (a Keycloak realm, see docs/architecture.md), or use oidc.mode=bundled" -}}
+{{- end -}}
+{{- if and $v.recorder.enabled (not $v.recorder.existingSecret) -}}
+{{- fail "recorder.enabled with oidc.mode=external needs recorder.existingSecret (the recorder user's password in your realm)" -}}
+{{- end -}}
+{{- else if or (ne $v.oidc.frontendClientId "ochocast") (ne $v.oidc.backendClientId "nest-back") -}}
+{{- fail "oidc.mode=bundled imports the clients ochocast and nest-back: keep oidc.frontendClientId and oidc.backendClientId at their defaults" -}}
+{{- end -}}
+{{- if and $v.recorder.enabled (eq $v.sfu.mode "none") -}}
+{{- fail "recorder.enabled needs live streaming: set sfu.mode to external or scaleway" -}}
+{{- end -}}
+{{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
+{{- fail "sfu.mode=external needs sfu.external.url" -}}
+{{- end -}}
+{{- if eq $v.sfu.mode "scaleway" -}}
+{{- $s := $v.sfu.scaleway -}}
+{{- if or (not $s.host) (not $s.credentialsSecret) (not $s.workerSecurityGroupId) (not $s.managedTag) -}}
+{{- fail "sfu.mode=scaleway needs sfu.scaleway.host, credentialsSecret, workerSecurityGroupId and managedTag" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

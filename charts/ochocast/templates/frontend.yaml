@@ -1,0 +1,82 @@
+{{- include "ochocast.checkConfig" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ochocast.fullname" . }}-frontend
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "frontend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "frontend") | nindent 8 }}
+    spec:
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: frontend
+          image: {{ include "ochocast.image" (dict "root" . "image" .Values.frontend.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+          # Read at container start by frontend/env.sh into window._env_, so one image fits every deployment.
+          env:
+            - name: REACT_APP_API_URL
+              value: {{ include "ochocast.publicUrl" . | quote }}
+            - name: REACT_APP_API_PORT
+              value: {{ include "ochocast.publicPort" . | quote }}
+            - name: REACT_APP_AUTHORIZATION_ENDPOINT
+              value: {{ include "ochocast.oidcIssuer" . | quote }}
+            - name: REACT_APP_CLIENT_ID
+              value: {{ .Values.oidc.frontendClientId | quote }}
+            - name: REACT_APP_REDIRECT_URI
+              value: {{ include "ochocast.publicUrl" . | quote }}
+            - name: REACT_APP_SFU_CONTROL_PLANE_URL
+              value: {{ include "ochocast.sfuUrl" . | quote }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ochocast.fullname" . }}-frontend
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "frontend") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

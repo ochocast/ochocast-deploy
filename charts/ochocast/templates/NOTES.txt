@@ -1,0 +1,26 @@
+Ochocast is deploying.
+
+  Site:   {{ include "ochocast.publicUrl" . }}/
+  API:    {{ include "ochocast.publicUrl" . }}/api
+  Login:  {{ include "ochocast.oidcIssuer" . }}
+{{- if ne .Values.sfu.mode "none" }}
+  SFU:    {{ include "ochocast.sfuUrl" . }}
+{{- else }}
+  Live streaming is off (sfu.mode=none).
+{{- end }}
+
+Check it:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+The backend runs database migrations before it starts listening; the first start can take a minute.
+{{- if eq .Values.oidc.mode "bundled" }}
+
+Keycloak runs in the release. Its admin console is not public:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ochocast.fullname" . }}-keycloak 8080:8080
+  then http://localhost:8080/auth/admin, user "admin", password:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "ochocast.keycloak.secretName" . }} -o jsonpath='{.data.adminPassword}' | base64 -d
+{{- else }}
+In your Keycloak realm, the "{{ .Values.oidc.frontendClientId }}" client must allow the redirect URI
+{{ include "ochocast.publicUrl" . }}/* and the web origin {{ include "ochocast.publicUrl" . }}.
+{{- end }}

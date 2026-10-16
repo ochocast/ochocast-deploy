@@ -1,0 +1,175 @@
+# Ochocast on one machine. Start with:  ./gen-secrets.sh && docker compose up -d --build
+# Live streaming is an add-on:          docker compose -f docker-compose.yml -f sfu.yml up -d --build
+name: ochocast
+
+services:
+  caddy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OCHOCAST_HOST: ${OCHOCAST_HOST}
+      OCHOCAST_SCHEME: ${OCHOCAST_SCHEME}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    networks:
+      default:
+        # Lets the backend reach Keycloak and storage through their public names.
+        aliases:
+          - ${OCHOCAST_HOST}
+          - s3.${OCHOCAST_HOST}
+
+  frontend:
+    build: ${OCHOCAST_SRC}/frontend
+    image: ochocast-frontend:local
+    restart: unless-stopped
+    environment:
+      REACT_APP_API_URL: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}
+      REACT_APP_API_PORT: ${OCHOCAST_PUBLIC_PORT}
+      REACT_APP_AUTHORIZATION_ENDPOINT: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}/auth/realms/ochocast
+      REACT_APP_CLIENT_ID: ochocast
+      REACT_APP_REDIRECT_URI: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}
+      REACT_APP_SFU_CONTROL_PLANE_URL: ${OCHOCAST_SFU_URL:-}
+
+  backend:
+    build: ${OCHOCAST_SRC}/backend
+    image: ochocast-backend:local
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      NODE_ENV: production
+      PUBLIC_API_URL: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}/api
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DATABASE: ochocast
+      PG_USERNAME: ochocast
+      PG_PASSWORD: ${POSTGRES_PASSWORD}
+      AUTH_SERVER_URL: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}/auth
+      AUTH_REALM: ochocast
+      AUTH_CLIENT_ID: nest-back
+      AUTH_SECRET: ${KC_BACKEND_CLIENT_SECRET}
+      KEYCLOAK_TOKEN_VALIDATION: OFFLINE
+      STOCK_SERVER_URL: ${OCHOCAST_SCHEME}://s3.${OCHOCAST_HOST}
+      STOCK_REGION: us-east-1
+      STOCK_CLIENT_ID: ochocast
+      STOCK_SECRET: ${S3_SECRET_KEY}
+      STOCK_MEDIA_BUCKET: media
+      STOCK_MINIATURE_BUCKET: miniature
+      STOCK_PROFILE_PICTURE_BUCKET: profile-picture
+      STOCK_BRANDING_BUCKET: branding
+      CONTROL_PLANE_URL: ${OCHOCAST_SFU_URL:-}
+      # Browsers upload videos in parts straight to S3. SeaweedFS does not return per-part SHA-256
+      # checksums, so the backend checks the parts by ETag. No transcoding: videos play as uploaded.
+      UPLOAD_CHECKSUM_MODE: etag
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+
+  # One-shot: on an empty database, creates the schema the migrations cannot build from zero.
+  db-bootstrap:
+    image: ochocast-backend:local
+    entrypoint: ["sh", "/db-bootstrap.sh"]
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DATABASE: ochocast
+      PG_USERNAME: ochocast
+      PG_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backend/db-bootstrap.sh:/db-bootstrap.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ochocast
+      POSTGRES_USER: ochocast
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-keycloak-db.sh:/docker-entrypoint-initdb.d/init-keycloak-db.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ochocast -d ochocast"]
+      interval: 5s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.5@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}/auth
+      KC_HOSTNAME_ADMIN: http://localhost:8081/auth
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      # Substituted into keycloak/ochocast-realm.json on the first import.
+      OCHOCAST_PUBLIC_URL: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}
+      KC_BACKEND_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
+      KC_RECORDER_PASSWORD: ${KC_RECORDER_PASSWORD}
+      KEYCLOAK_SSL_REQUIRED: ${KEYCLOAK_SSL_REQUIRED:-external}
+    volumes:
+      - ./keycloak/ochocast-realm.json:/opt/keycloak/data/import/ochocast-realm.json:ro
+    ports:
+      # Admin console, bound to this machine only. From elsewhere: ssh -L 8081:localhost:8081 <server>
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  s3:
+    # SeaweedFS (Apache-2.0) as the S3-compatible store. Any S3 service works instead
+    # (Garage, a cloud bucket...): drop s3 and s3-init, then change the STOCK_* values above.
+    image: chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
+    restart: unless-stopped
+    environment:
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /tmp/s3.json <<EOF
+        {"identities":[{"name":"ochocast","credentials":[{"accessKey":"ochocast","secretKey":"$$S3_SECRET_KEY"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+        EOF
+        # Each bucket takes several storage volumes on its first write: the default limit (8 volumes of
+        # 30 GB) runs out at the second bucket. Volumes are created as data grows, never preallocated.
+        exec weed server -dir=/data -s3 -s3.port=9000 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=1024 -volume.max=1000
+    volumes:
+      - s3_data:/data
+
+  s3-init:
+    image: chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
+    depends_on:
+      - s3
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sh_() { echo "$$1" | weed shell -master=s3:9333 -filer=s3:8888 2>/dev/null; }
+        for b in media miniature profile-picture branding; do
+          until sh_ "s3.bucket.list" | grep -qE "(^|[[:space:]])$$b[[:space:]]+size:"; do
+            sh_ "s3.bucket.create -name $$b" >/dev/null; sleep 2
+          done
+        done
+        echo "buckets ready"
+
+volumes:
+  caddy_data:
+  postgres_data:
+  s3_data:

@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ochocast.fullname" . }}-backend
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  replicas: {{ .Values.backend.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 8 }}
+    spec:
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Empty database: build the schema the migration history cannot replay (files/db-bootstrap.sh).
+      initContainers:
+        - name: db-bootstrap
+          image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "/scripts/db-bootstrap.sh"]
+          env:
+            {{- include "ochocast.pg.env" . | nindent 12 }}
+          volumeMounts:
+            - name: db-bootstrap
+              mountPath: /scripts
+      volumes:
+        - name: db-bootstrap
+          configMap:
+            name: {{ include "ochocast.fullname" . }}-db-bootstrap
+      containers:
+        - name: backend
+          image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.backend.port }}
+          env:
+            - name: PORT
+              value: {{ .Values.backend.port | quote }}
+            - name: NODE_ENV
+              value: production
+            - name: PUBLIC_API_URL
+              value: {{ printf "%s/api" (include "ochocast.publicUrl" .) | quote }}
+            {{- include "ochocast.pg.env" . | nindent 12 }}
+            - name: AUTH_SERVER_URL
+              value: {{ include "ochocast.oidcServerUrl" . | quote }}
+            - name: AUTH_REALM
+              value: {{ include "ochocast.oidcRealm" . | quote }}
+            - name: AUTH_CLIENT_ID
+              value: {{ .Values.oidc.backendClientId | quote }}
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.oidc.secretName" . }}
+                  key: clientSecret
+            - name: KEYCLOAK_TOKEN_VALIDATION
+              value: {{ .Values.oidc.tokenValidation | quote }}
+            {{- include "ochocast.stock.env" . | nindent 12 }}
+            - name: STOCK_PROFILE_PICTURE_BUCKET
+              value: {{ .Values.objectStorage.buckets.profilePicture | quote }}
+            - name: STOCK_BRANDING_BUCKET
+              value: {{ .Values.objectStorage.buckets.branding | quote }}
+            {{- with (include "ochocast.sfuUrl" .) }}
+            - name: CONTROL_PLANE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.recorder.enabled }}
+            - name: RECORDING_VM_URL
+              value: {{ printf "http://%s-recorder:8080" (include "ochocast.fullname" .) | quote }}
+            {{- else if .Values.backend.recordingUrl }}
+            - name: RECORDING_VM_URL
+              value: {{ .Values.backend.recordingUrl | quote }}
+            {{- end }}
+            - name: UPLOAD_CHECKSUM_MODE
+              value: {{ .Values.objectStorage.partChecksum | quote }}
+            {{- with .Values.backend.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # No HTTP health endpoint in the backend yet: check the port. The container runs the
+          # database migrations before listening, so the startup probe allows a few minutes.
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.backend.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ochocast.fullname" . }}-backend
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ochocast.fullname" . }}-db-bootstrap
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+data:
+  db-bootstrap.sh: |
+    {{- .Files.Get "files/db-bootstrap.sh" | nindent 4 }}

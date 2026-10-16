@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "ochocast.fullname" . }}-smoke
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  containers:
+    - name: smoke
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - |
+          set -e
+          wget -q -O- http://{{ include "ochocast.fullname" . }}-frontend/health
+          nc -z -w 5 {{ include "ochocast.fullname" . }}-backend 80
+          echo "frontend and backend answer"

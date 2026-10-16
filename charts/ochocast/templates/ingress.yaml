@@ -1,0 +1,94 @@
+{{- if .Values.ingress.enabled -}}
+{{- $fullname := include "ochocast.fullname" . -}}
+{{- $tls := .Values.ingress.tls -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+  {{- if or .Values.ingress.annotations (and $tls.enabled $tls.clusterIssuer) }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if and $tls.enabled $tls.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ $tls.clusterIssuer | quote }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.host | quote }}]
+      secretName: {{ default (printf "%s-tls" $fullname) $tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.host | quote }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-backend, port: { name: http } }
+          # The chat client opens socket.io on the same host as the page.
+          - path: /socket.io
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-backend, port: { name: http } }
+          {{- if eq .Values.oidc.mode "bundled" }}
+          # Bundled Keycloak: only the ochocast realm and its page assets are public, not the admin
+          # console or the master realm.
+          - path: /auth/realms/ochocast
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-keycloak, port: { name: http } }
+          - path: /auth/resources
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-keycloak, port: { name: http } }
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-frontend, port: { name: http } }
+{{- if eq .Values.sfu.mode "scaleway" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}-sfu
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-controlplane
+  {{- if or .Values.ingress.annotations (and $tls.enabled $tls.clusterIssuer) }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if and $tls.enabled $tls.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ $tls.clusterIssuer | quote }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.sfu.scaleway.host | quote }}]
+      secretName: {{ default (printf "%s-sfu-tls" $fullname) $tls.sfuSecretName }}
+  {{- end }}
+  rules:
+    # Streamers (WHIP), viewers and the worker VMs all reach the control plane here.
+    - host: {{ .Values.sfu.scaleway.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fullname }}-sfu-controlplane, port: { name: http } }
+{{- end }}
+{{- end }}

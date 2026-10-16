@@ -1,0 +1,205 @@
+# Ochocast Helm chart.
+# Every key marked REQUIRED must be set; the chart refuses to render otherwise.
+# Examples for common setups live in ./examples/.
+
+# -- REQUIRED. Public hostname. The frontend is served on /, the API on /api, the chat on /socket.io.
+host: ""
+
+image:
+  # -- Registry holding the four images. The default is the public images this repository builds
+  # from github.com/ochocast/ochocast; set your own if you build them (docs/operations.md, "Images").
+  registry: ghcr.io/ochocast/ochocast-deploy
+  # -- Image tag shared by all components unless a component sets its own. Empty = the chart's
+  # appVersion, the application commit the chart is tested with.
+  tag: ""
+  pullPolicy: IfNotPresent
+  # -- Names of existing image pull Secrets, e.g. [{name: my-registry}].
+  pullSecrets: []
+
+frontend:
+  image:
+    repository: ochocast-frontend
+    tag: ""
+  replicas: 1
+  resources:
+    requests: { cpu: 25m, memory: 32Mi }
+    limits: { cpu: 250m, memory: 128Mi }
+
+backend:
+  image:
+    repository: ochocast-backend
+    tag: ""
+  # -- 0 or 1. Every replica runs the database migrations at startup (no lock), and the chat has no
+  # socket.io adapter to share rooms between replicas (docs/known-issues.md).
+  replicas: 1
+  port: 8080
+  # -- A live recorder you run elsewhere (RECORDING_VM_URL). Ignored when recorder.enabled is true.
+  recordingUrl: ""
+  # -- Extra environment variables, standard Kubernetes "env" syntax.
+  extraEnv: []
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: 1000m, memory: 768Mi }
+
+postgresql:
+  # -- "bundled" runs a single PostgreSQL pod in the release (fine for demos and small sites, no HA,
+  # back it up yourself). "external" points to your own server or a managed service.
+  mode: bundled
+  external:
+    host: ""
+    port: 5432
+    database: ochocast
+    username: ochocast
+    # -- Secret holding the password. REQUIRED in external mode.
+    existingSecret: ""
+    passwordKey: password
+  bundled:
+    image: postgres:15.17-alpine
+    database: ochocast
+    username: ochocast
+    # -- Secret holding the password under the key "password". Leave empty to let the chart generate one.
+    # With Argo CD or any "helm template" workflow, set it: the generated value changes on every render.
+    existingSecret: ""
+    persistence:
+      size: 8Gi
+      storageClassName: ""
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
+
+objectStorage:
+  # -- REQUIRED. S3-compatible endpoint (path-style). Examples: https://s3.fr-par.scw.cloud, https://s3.eu-west-3.amazonaws.com, http://minio.storage:9000
+  endpoint: ""
+  region: ""
+  # -- REQUIRED. Secret holding the S3 key pair under "accessKey" and "secretKey".
+  existingSecret: ""
+  # -- Browsers upload videos in parts straight to S3 (CORS must allow PUT from the site and expose ETag).
+  # "sha256" checks each part's SHA-256 (Scaleway, AWS); "etag" for services that do not return it (SeaweedFS, MinIO).
+  partChecksum: sha256
+  buckets:
+    media: ochocast-media
+    miniature: ochocast-miniature
+    profilePicture: ochocast-profile-picture
+    branding: ochocast-branding
+
+oidc:
+  # -- "bundled" runs Keycloak in the release, served on <host>/auth with the ochocast realm imported
+  # (sign-up open, the browser and API clients, the recorder account). Only that realm is public: the
+  # admin console is reached with kubectl port-forward (see NOTES). "external" points to your Keycloak.
+  mode: bundled
+  # -- REQUIRED in external mode. Keycloak base URL, reachable by browsers and by the backend. Example: https://auth.example.org
+  serverUrl: ""
+  # -- REQUIRED in external mode. Realm name (bundled: ochocast).
+  realm: ""
+  # -- Public client used by the browser (authorization code + PKCE). Bundled: keep the default.
+  frontendClientId: ochocast
+  # -- Confidential client used by the backend and the recorder. Bundled: keep the default.
+  backendClientId: nest-back
+  # -- Secret holding the backend client secret under the key "clientSecret". REQUIRED in external mode.
+  # Bundled: leave empty to let the chart generate one, but set it with Argo CD or any "helm template" workflow.
+  existingSecret: ""
+  # -- OFFLINE validates tokens with the realm public key, ONLINE asks Keycloak each time.
+  tokenValidation: OFFLINE
+  bundled:
+    image: quay.io/keycloak/keycloak:26.3.5@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
+    # -- Secret with "adminPassword" (user "admin") and "recorderPassword" (user "recorder"). Leave empty to
+    # let the chart generate it; set it with Argo CD or any "helm template" workflow.
+    existingSecret: ""
+    # Keycloak keeps its data in the schema "keycloak" of the application database (same server and user):
+    # one backup covers both, and no second database is needed.
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
+
+recorder:
+  # -- Records lives to MP4 and publishes them as videos (the "record" switch of a track). Needs live
+  # streaming (sfu.mode other than none). It signs in as the realm user "recorder" through the backend client.
+  enabled: false
+  image:
+    repository: live-recorder
+    tag: ""
+  # -- External Keycloak only: Secret with the recorder user's password under "recorderPassword". That user must
+  # exist in your realm, and the backend client must allow direct access grants (see compose/keycloak/ochocast-realm.json).
+  existingSecret: ""
+  persistence:
+    # -- Recordings stay on this disk until they are published. Without it a restart during a live loses that recording.
+    enabled: true
+    size: 20Gi
+    storageClassName: ""
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: 1000m, memory: 1Gi }
+
+sfu:
+  # -- none: no live streaming. external: an SFU control plane you run elsewhere (for example compose/sfu.yml on a VM).
+  # scaleway: run the control plane here; it creates SFU worker VMs on demand through the Scaleway API.
+  mode: none
+  external:
+    # -- Control plane URL, e.g. https://sfu.example.org
+    url: ""
+  scaleway:
+    # -- Hostname for the control plane ingress (streamers and workers reach it). REQUIRED in scaleway mode.
+    host: ""
+    image:
+      repository: sfu-controlplane
+      tag: ""
+    # -- Workers pull "<registry>/sfu:<tag>" at boot. The name "sfu" is fixed by the worker bootstrap script.
+    workerImage:
+      # Defaults to image.registry. Must be pullable from the worker VMs (public, or credentials in credentialsSecret).
+      registry: ""
+      tag: ""
+    # -- Secret with SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, TURN_SERVER, TURN_USERNAME,
+    # TURN_PASSWORD (outputs of infra/scaleway/sfu-support) and optionally SFU_REGISTRY_USERNAME /
+    # SFU_REGISTRY_PASSWORD. REQUIRED in scaleway mode.
+    credentialsSecret: ""
+    zone: fr-par-1
+    workerInstanceType: DEV1-S
+    workerImageId: ubuntu_noble
+    # -- Security group attached to workers (output of infra/scaleway/sfu-support). REQUIRED in scaleway mode.
+    workerSecurityGroupId: ""
+    # -- Unique per environment sharing a Scaleway project: the cleanup job deletes every worker carrying it.
+    managedTag: ""
+    maxWorkers: 1
+    iceRelayOnly: false
+    iceUdpPortMin: "50000"
+    iceUdpPortMax: "50100"
+    stunServers: "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+    persistence:
+      # -- Keeps room/worker state across restarts. Needs a StorageClass.
+      enabled: true
+      size: 1Gi
+      storageClassName: ""
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 250m, memory: 256Mi }
+
+ingress:
+  enabled: true
+  className: nginx
+  # -- Annotations for both ingresses. Videos go straight to S3, but finishing an upload sends its
+  # thumbnail and subtitle (5 MB each at most) through /api: ingress-nginx refuses bodies over 1 MB
+  # unless proxy-body-size is raised. Other controllers ignore it (Traefik has no limit by default).
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+  tls:
+    enabled: true
+    # -- Secret for the site certificate. Defaults to "<release>-tls".
+    secretName: ""
+    # -- Secret for the SFU control plane certificate (sfu.mode=scaleway). Defaults to "<release>-sfu-tls".
+    sfuSecretName: ""
+    # -- cert-manager ClusterIssuer to request the certificate from. Empty = you provide the Secret.
+    clusterIssuer: ""
+
+networkPolicy:
+  # -- Default-deny policies around the release. Only useful if your CNI enforces NetworkPolicy
+  # (Cilium, Calico...). Flannel, the Talos default, silently ignores them.
+  enabled: false
+  # -- Namespace of the ingress controller allowed to reach the pods. A controller with
+  # hostNetwork (like infra/scaleway/platform) is seen as node traffic and gets blocked.
+  ingressControllerNamespace: ingress-nginx
+
+# -- Not applied to the bundled PostgreSQL: its image starts as root and drops privileges itself.
+podSecurityContext: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,124 @@
+{{- if .Values.recorder.enabled -}}
+{{- $name := printf "%s-recorder" (include "ochocast.fullname" .) -}}
+{{- $r := .Values.recorder -}}
+{{- if $r.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: recorder
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $r.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $r.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: recorder
+spec:
+  # Recordings in progress live in this one pod: replaced, never rolled.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "recorder") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "recorder") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: recorder
+          image: {{ include "ochocast.image" (dict "root" . "image" $r.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            # Publishes finished recordings to <backend>/api/recordings/publish.
+            - name: BACKEND_PUBLIC_URL
+              value: {{ printf "http://%s-backend" (include "ochocast.fullname" .) | quote }}
+            - name: KEYCLOAK_TOKEN_URL
+              {{- if eq .Values.oidc.mode "bundled" }}
+              # Asked inside the cluster; the token still carries the public issuer the backend expects.
+              value: {{ printf "http://%s-keycloak:8080/auth/realms/ochocast/protocol/openid-connect/token" (include "ochocast.fullname" .) | quote }}
+              {{- else }}
+              value: {{ printf "%s/protocol/openid-connect/token" (include "ochocast.oidcIssuer" .) | quote }}
+              {{- end }}
+            - { name: KEYCLOAK_CLIENT_ID, value: {{ .Values.oidc.backendClientId | quote }} }
+            - name: KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ include "ochocast.oidc.secretName" . }}, key: clientSecret }
+            - { name: RECORDING_USER_USERNAME, value: recorder }
+            - name: RECORDING_USER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ ternary (include "ochocast.keycloak.secretName" .) $r.existingSecret (eq .Values.oidc.mode "bundled") }}
+                  key: recorderPassword
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml $r.resources | nindent 12 }}
+          volumeMounts:
+            - name: recordings
+              mountPath: /var/recordings
+      volumes:
+        - name: recordings
+          {{- if $r.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: recorder
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "recorder") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

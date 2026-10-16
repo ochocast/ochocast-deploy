@@ -1,0 +1,19 @@
+apiVersion: v2
+name: ochocast
+description: Ochocast live-streaming platform (React frontend, NestJS API, optional SFU control plane) for any Kubernetes cluster.
+type: application
+version: 0.1.0
+# The ochocast/ochocast commit this chart is tested with. It is also the default image tag, the
+# commit .github/workflows/images.yml builds and publishes, and the one CI tests Compose against.
+appVersion: "88af2ede0b21aadde59d3e6dcb91479ef121f834"
+keywords:
+  - ochocast
+  - streaming
+  - webrtc
+home: https://github.com/ochocast/ochocast-deploy
+icon: https://raw.githubusercontent.com/ochocast/ochocast/1af6a8d21bfb924266e3aa55d0a2105d11fa1e0e/frontend/public/logo_OCHOCAST.png
+sources:
+  - https://github.com/ochocast/ochocast-deploy
+  - https://github.com/ochocast/ochocast
+maintainers:
+  - name: Ochocast team

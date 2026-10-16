@@ -1,0 +1,9 @@
+project_id         = "00000000-0000-0000-0000-000000000000"
+region             = "fr-par"
+private_network_id = "fr-par/00000000-0000-0000-0000-000000000000"
+environments       = ["staging", "production"]
+bucket_prefix      = "example-ochocast"
+public_urls = {
+  staging    = "https://staging.example.org"
+  production = "https://live.example.org"
+}

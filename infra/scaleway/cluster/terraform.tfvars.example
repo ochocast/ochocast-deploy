@@ -1,0 +1,15 @@
+project_id     = "00000000-0000-0000-0000-000000000000"
+zone           = "fr-par-1"
+cluster_name   = "ochocast"
+environment    = "production"
+admin_cidrs    = ["203.0.113.10/32"]
+talos_image_id = "00000000-0000-0000-0000-000000000000"
+
+talos_version      = "v1.11.5"
+kubernetes_version = "1.34.0"
+cni                = "flannel"
+
+controlplane_count = 1
+controlplane_type  = "DEV1-M"
+worker_count       = 1
+worker_type        = "DEV1-M"

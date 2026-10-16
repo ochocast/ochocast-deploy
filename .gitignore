@@ -1,0 +1,15 @@
+# Never commit credentials, state or plans.
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+.terraform/
+*.tfvars
+!*.tfvars.example
+kubeconfig*
+talosconfig*
+*.env
+!*.env.example
+.env
+secrets-raw*
+sealed-secrets-key*.yaml

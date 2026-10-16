@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["host", "image", "postgresql", "objectStorage", "oidc", "sfu", "ingress"],
+  "definitions": {
+    "hostname": { "type": "string", "pattern": "^[^:/]*$", "description": "A hostname, without scheme or path." },
+    "url": { "type": "string", "pattern": "^(https?://[^/]+.*)?$", "description": "A URL with its scheme, http:// or https://." }
+  },
+  "properties": {
+    "host": { "$ref": "#/definitions/hostname" },
+    "image": {
+      "type": "object",
+      "required": ["registry"],
+      "properties": {
+        "registry": { "type": "string" },
+        "tag": { "type": "string" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+        "pullSecrets": { "type": "array" }
+      }
+    },
+    "frontend": {
+      "type": "object",
+      "properties": { "replicas": { "type": "integer", "minimum": 0 } }
+    },
+    "backend": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "recordingUrl": { "type": "string" },
+        "extraEnv": { "type": "array" }
+      }
+    },
+    "postgresql": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["bundled", "external"] },
+        "external": {
+          "type": "object",
+          "properties": {
+            "host": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "existingSecret": { "type": "string" }
+          }
+        }
+      }
+    },
+    "objectStorage": {
+      "type": "object",
+      "required": ["endpoint", "existingSecret", "buckets"],
+      "properties": {
+        "endpoint": { "$ref": "#/definitions/url" },
+        "region": { "type": "string" },
+        "partChecksum": { "enum": ["sha256", "etag"] },
+        "existingSecret": { "type": "string" },
+        "buckets": {
+          "type": "object",
+          "required": ["media", "miniature", "profilePicture", "branding"],
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["bundled", "external"] },
+        "serverUrl": { "$ref": "#/definitions/url" },
+        "realm": { "type": "string" },
+        "frontendClientId": { "type": "string", "minLength": 1 },
+        "backendClientId": { "type": "string", "minLength": 1 },
+        "existingSecret": { "type": "string" },
+        "tokenValidation": { "enum": ["OFFLINE", "ONLINE"] }
+      }
+    },
+    "recorder": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } }
+    },
+    "sfu": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["none", "external", "scaleway"] },
+        "external": {
+          "type": "object",
+          "properties": { "url": { "$ref": "#/definitions/url" } }
+        },
+        "scaleway": {
+          "type": "object",
+          "properties": {
+            "host": { "$ref": "#/definitions/hostname" },
+            "maxWorkers": { "type": "integer", "minimum": 1 },
+            "iceRelayOnly": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "annotations": { "type": "object" },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretName": { "type": "string" },
+            "sfuSecretName": { "type": "string" },
+            "clusterIssuer": { "type": "string" }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "ingressControllerNamespace": { "type": "string" }
+      }
+    }
+  }
+}

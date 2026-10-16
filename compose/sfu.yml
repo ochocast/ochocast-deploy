@@ -1,0 +1,72 @@
+# Live streaming add-on: an SFU control plane, one SFU worker and the live recorder on the same machine.
+#   docker compose -f docker-compose.yml -f sfu.yml up -d --build
+# Needs: a DNS record sfu.<host>, and the UDP range SFU_UDP_PORT_MIN-MAX (default 50000-50100) open to the Internet.
+# On a server, set SFU_PUBLIC_IP in .env to the machine's public IPv4.
+# Kubernetes users can run this file alone on a VM and point the chart at it (sfu.mode=external).
+services:
+  sfu-controlplane:
+    build:
+      context: ${OCHOCAST_SRC}/sfuServer
+      dockerfile: Dockerfile.controlplane
+    image: ochocast-sfu-controlplane:local
+    restart: unless-stopped
+    environment:
+      CONTROL_PLANE_PORT: "8090"
+      CONTROL_PLANE_STATE_FILE: /data/rooms.json
+    volumes:
+      - sfu_state:/data
+
+  sfu:
+    build:
+      context: ${OCHOCAST_SRC}/sfuServer
+      dockerfile: Dockerfile.sfu
+    image: ochocast-sfu:local
+    restart: unless-stopped
+    environment:
+      SFU_ID: sfu-1
+      SERVER_PORT: "8090"
+      # The control plane proxies WHIP and viewer requests to this address.
+      SERVER_URL: http://sfu:8090
+      CONTROL_PLANE_URL: http://sfu-controlplane:8090
+      PUBLIC_IP: ${SFU_PUBLIC_IP:-}
+      ICE_RELAY_ONLY: "false"
+      ICE_UDP_PORT_MIN: ${SFU_UDP_PORT_MIN:-50000}
+      ICE_UDP_PORT_MAX: ${SFU_UDP_PORT_MAX:-50100}
+      STUN_SERVERS: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+    ports:
+      - "${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}:${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}/udp"
+    depends_on:
+      - sfu-controlplane
+
+  # Records a live to MP4 when a track's "record" switch is on, then publishes it as a video.
+  recorder:
+    build: ${OCHOCAST_SRC}/liveRecoder
+    image: ochocast-live-recorder:local
+    restart: unless-stopped
+    environment:
+      BACKEND_PUBLIC_URL: http://backend:8080
+      # Asked inside the network; the token still carries the public issuer the backend expects.
+      KEYCLOAK_TOKEN_URL: http://keycloak:8080/auth/realms/ochocast/protocol/openid-connect/token
+      KEYCLOAK_CLIENT_ID: nest-back
+      KEYCLOAK_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
+      RECORDING_USER_USERNAME: recorder
+      RECORDING_USER_PASSWORD: ${KC_RECORDER_PASSWORD}
+    volumes:
+      - recordings:/var/recordings
+
+  frontend:
+    environment:
+      REACT_APP_SFU_CONTROL_PLANE_URL: ${OCHOCAST_SCHEME}://sfu.${OCHOCAST_HOST}
+
+  backend:
+    environment:
+      CONTROL_PLANE_URL: http://sfu-controlplane:8090
+      RECORDING_VM_URL: http://recorder:8080
+
+  caddy:
+    volumes:
+      - ./sfu:/etc/caddy/sites:ro
+
+volumes:
+  sfu_state:
+  recordings:

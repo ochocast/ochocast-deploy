@@ -1,0 +1,55 @@
+# Same shape as the reference instance on Scaleway (infra/scaleway/): managed PostgreSQL,
+# Scaleway Object Storage, and the control plane creating SFU worker VMs on demand.
+host: live.example.org
+
+image:
+  registry: rg.fr-par.scw.cloud/your-namespace
+  tag: sha-0123456789ab
+  pullSecrets:
+    - name: scaleway-registry
+
+postgresql:
+  mode: external
+  external:
+    host: 10.10.1.10                  # private address of the managed instance (infra/scaleway/datastores output)
+    port: 5432
+    database: ochocast_production
+    username: ochocast_production
+    existingSecret: ochocast-db
+
+objectStorage:
+  endpoint: https://s3.fr-par.scw.cloud
+  region: fr-par
+  existingSecret: ochocast-s3
+  buckets:
+    media: example-production-media
+    miniature: example-production-miniature
+    profilePicture: example-production-profile-picture
+    branding: example-production-branding
+
+# Keycloak runs in the release (oidc.mode bundled, the default), and lives are recorded.
+recorder:
+  enabled: true
+  persistence:
+    enabled: false                    # no StorageClass on the reference cluster: a restart loses a recording in progress
+
+sfu:
+  mode: scaleway
+  scaleway:
+    host: sfu.example.org
+    credentialsSecret: sfu-controlplane
+    zone: fr-par-1
+    workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
+    managedTag: sfu-worker-production
+    maxWorkers: 1
+    # The reference cluster has no StorageClass; set true once you have one.
+    persistence:
+      enabled: false
+
+ingress:
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "128k"
+  tls:
+    clusterIssuer: letsencrypt

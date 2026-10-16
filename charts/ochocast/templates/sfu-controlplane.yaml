@@ -1,0 +1,150 @@
+{{- if eq .Values.sfu.mode "scaleway" -}}
+{{- $s := .Values.sfu.scaleway -}}
+{{- $name := printf "%s-sfu-controlplane" (include "ochocast.fullname" .) -}}
+{{- if $s.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-state
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-controlplane
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $s.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $s.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-controlplane
+spec:
+  # Room and worker state lives in one local file: a single replica, replaced (not rolled).
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-controlplane") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-controlplane") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8090"
+    spec:
+      # Talks to the Scaleway API only; no Kubernetes credentials needed.
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: sfu-controlplane
+          image: {{ include "ochocast.image" (dict "root" . "image" $s.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8090
+          envFrom:
+            - secretRef:
+                name: {{ $s.credentialsSecret }}
+          env:
+            - name: CONTROL_PLANE_PORT
+              value: "8090"
+            - name: CONTROL_PLANE_STATE_FILE
+              value: /var/lib/controlplane/rooms.json
+            - name: SFU_CONTROL_PLANE_URL
+              value: {{ include "ochocast.sfuUrl" . | quote }}
+            - name: SFU_MAX_WORKERS
+              value: {{ $s.maxWorkers | quote }}
+            - name: SFU_MANAGED_TAG
+              value: {{ $s.managedTag | quote }}
+            - name: SFU_REGISTRY
+              value: {{ trimSuffix "/" (default .Values.image.registry $s.workerImage.registry) | quote }}
+            - name: SFU_IMAGE_TAG
+              value: {{ default (include "ochocast.tag" .) $s.workerImage.tag | quote }}
+            - name: SFU_WORKER_PORT
+              value: "8090"
+            - name: SCW_DEFAULT_ZONE
+              value: {{ $s.zone | quote }}
+            - name: SFU_WORKER_TYPE
+              value: {{ $s.workerInstanceType | quote }}
+            - name: SFU_WORKER_IMAGE_ID
+              value: {{ $s.workerImageId | quote }}
+            - name: SFU_WORKER_SECURITY_GROUP_ID
+              value: {{ $s.workerSecurityGroupId | quote }}
+            - name: ICE_RELAY_ONLY
+              value: {{ $s.iceRelayOnly | quote }}
+            - name: ENABLE_ICE_TCP
+              value: "false"
+            {{- if $s.iceUdpPortMin }}
+            - name: ICE_UDP_PORT_MIN
+              value: {{ $s.iceUdpPortMin | quote }}
+            - name: ICE_UDP_PORT_MAX
+              value: {{ $s.iceUdpPortMax | quote }}
+            {{- end }}
+            - name: STUN_SERVERS
+              value: {{ $s.stunServers | quote }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/controlplane
+      volumes:
+        - name: state
+          {{- if $s.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $name }}-state
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-controlplane
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-controlplane") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+{{- end }}

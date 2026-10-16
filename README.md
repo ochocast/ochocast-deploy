@@ -1,0 +1,173 @@
+# ochocast-deploy
+
+Everything needed to run [Ochocast](https://github.com/ochocast/ochocast), the live-streaming and
+video platform (React frontend, NestJS API, Keycloak login, S3 storage, WebRTC SFU), on your own
+infrastructure.
+
+Three ways to use it:
+
+| You want to... | Use | Time |
+|---|---|---|
+| **Try it or run a small instance** on one machine | [`compose/`](compose/), steps below | 20 min |
+| **Run it on your own Kubernetes**: PostgreSQL and Keycloak included or yours, your S3 storage | [`charts/ochocast/`](charts/ochocast/) | 1 h |
+| **Copy the reference setup** (Scaleway + Talos + Argo CD) as is | [`infra/scaleway/`](infra/scaleway/) | half a day |
+
+Each folder stands alone, so you can also take only one part, for example the Talos cluster
+module or the coturn relay. [`docs/architecture.md`](docs/architecture.md) describes every building
+block, what it needs, and which service replaces it at another provider.
+
+## Try it on your computer
+
+About 20 minutes, most of it waiting for the first build. No account or cloud needed.
+
+### Before you start
+
+- **Docker**: Docker Desktop on macOS or Windows, Docker Engine with the Compose plugin on Linux.
+  Check with `docker compose version` (v2 or later; tested with v5.5). Give Docker at least 4 GB of memory
+  (Docker Desktop: Settings > Resources) and keep 10 GB of free disk.
+- **git** and **openssl** (already there on macOS, Linux, WSL and Git Bash).
+- Ports **80**, **443** and **8081** free on your machine (no other web server running).
+- On Windows, type the commands in a WSL terminal or Git Bash.
+
+### Steps
+
+1. Put both repositories side by side in an empty folder:
+
+   ```bash
+   mkdir ochocast-test && cd ochocast-test
+   git clone https://github.com/ochocast/ochocast
+   git clone https://github.com/ochocast/ochocast-deploy
+   ```
+
+   The Compose file builds the application from `../../ochocast`, so the folder names matter.
+
+2. Create the settings file with random passwords:
+
+   ```bash
+   cd ochocast-deploy/compose
+   ./gen-secrets.sh
+   ```
+
+3. Build and start everything (5 to 15 minutes the first time):
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Wait until the backend has started. This command returns once it is ready:
+
+   ```bash
+   until docker compose logs backend | grep -q "successfully started"; do sleep 5; done; echo ready
+   ```
+
+5. Open **http://ochocast.localhost** in Chrome, Firefox or Edge. You land on the "Sign in to
+   ochocast" page. Click **Register**, fill in the form (any e-mail works, nothing is sent), and
+   submit.
+
+**It worked** when you are back on the Ochocast home page, signed in, with the "Events" and
+"Videos" sections and a **Create Event** button.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `ports are not available` or `address already in use` | Another program uses port 80, 443 or 8081. Stop it, then run step 3 again. |
+| The browser cannot open `ochocast.localhost` | Add this line to your hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`): `127.0.0.1 ochocast.localhost s3.ochocast.localhost` |
+| `unable to prepare context: path ".../ochocast/frontend" not found` | The two repositories are not side by side in the same folder, see step 1. |
+| The page loads but stays blank or shows an error | Wait one more minute (the backend creates the database on first start), then reload. Still broken: `docker compose logs backend`. |
+| "HTTPS required" on the sign-in page | You changed `KEYCLOAK_SSL_REQUIRED` in `.env`. Put back `none`, then start over (below). |
+| The build stops with an out-of-memory or `killed` error | Give Docker more memory (step "Before you start"). |
+
+### Stop, restart, start over
+
+```bash
+docker compose down        # stop, keep your data
+docker compose up -d       # start again
+docker compose down -v     # delete everything (accounts, videos) to start from zero
+```
+
+Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up -d --build`.
+To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
+The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
+`tests/compose.sh` and the CI run them against `ochocast/ochocast` at commit `88af2ed` (last
+checked 2026-10-16). If a newer version fails to build, run
+`git -C ../../ochocast checkout 88af2ed` and try again.
+
+## Quick start (Kubernetes)
+
+The chart uses the images this repository publishes
+([`docs/operations.md`](docs/operations.md#images)) and runs PostgreSQL and Keycloak in the release.
+Create the namespace and the Secret for your S3 storage, then install:
+
+```bash
+kubectl create namespace ochocast
+kubectl -n ochocast create secret generic ochocast-s3 --from-literal=accessKey=... --from-literal=secretKey=...
+helm install ochocast charts/ochocast -n ochocast \
+  -f charts/ochocast/examples/values-minimal.yaml \
+  --set host=live.example.org
+helm test ochocast -n ochocast
+```
+
+The chart refuses to render with a clear message when something required is missing.
+
+## What has been tested
+
+On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with images built from source:
+
+- **Compose, from an empty machine:** sign-up and login through Keycloak, authenticated API
+  calls, chat connection, S3 pre-signed downloads, and the SFU add-on (worker registration and
+  room creation). Media streaming was added on 2026-10-12, below.
+- **Chart, scripted on a throwaway k3d cluster:** `tests/k3d.sh` (last run 2026-10-15 against
+  `@1af6a8d`, again 2026-10-16 against `@88af2ed`) installs from an empty database with the chart's own Keycloak and the
+  recorder, next to a test S3: `helm test`, sign-up, API call, the recorder's sign-in (token from
+  inside the cluster, accepted by the backend), admin console not public, a video uploaded in parts
+  straight to S3 and played back unchanged, upgrade and restart (database password kept, bootstrap
+  skipped), then network policies, which k3s enforces: every pod still works, a second upload works,
+  `helm test` passes, and a pod outside the release is refused. Wired into CI (`chart-e2e`).
+- **Compose, scripted:** `tests/compose.sh` repeats the sign-up, token and authenticated API check
+  without a browser, checks the recorder account's sign-in, uploads a video in parts straight to S3
+  and plays it back, and checks S3 allows the site's browser uploads (CORS) (last run 2026-10-16
+  against `@88af2ed`). Wired into CI (`compose-e2e`).
+- **A live, recorded, scripted:** `tests/live.sh` runs Compose with the live add-on, creates an event
+  and a track, publishes a live over WHIP (ffmpeg), records it with the live recorder, and checks the
+  recording comes back as a video ready to play (2026-10-16, `@88af2ed`). Wired into CI (`live-e2e`).
+- **CI** has not run yet: the repository is not on GitHub.
+- **Chart contract:** `tests/chart.sh` (40 checks) renders every example and checks that 17 broken
+  configurations are refused.
+- **Live streaming, on 2026-10-12:** a WHIP publisher (ffmpeg) into the SFU, a browser viewer decoding
+  the stream (640x360, ~30 fps, audio and video), with `SFU_PUBLIC_IP=127.0.0.1` on Docker Desktop.
+- **linux/amd64, on 2026-10-12:** `tests/compose.sh` passes with all images built and run as amd64
+  (emulated on Apple silicon, not yet on a native Linux host).
+- **Published images:** `.github/workflows/images.yml` passes actionlint; it has not run yet (the
+  repository is not on GitHub yet). Until it has, build the images yourself (`docs/operations.md`).
+- **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
+  rules that matter (SFU worker firewall, control plane key scope, name and length checks of
+  `datastores/`). `datastores/` was applied on a real Scaleway
+  account on 2026-10-12 (two bugs found and fixed, second plan without changes). `cluster/` and
+  `sfu-support/` have not created real resources yet.
+
+## Known issues
+
+Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
+app's migration history cannot build an empty database (the template works around it), the
+on-demand SFU autoscaler only exists for Scaleway, and ingress-nginx is no longer maintained
+upstream.
+
+## Repository map
+
+```
+charts/ochocast/     Helm chart: frontend, backend, optional PostgreSQL, optional SFU control plane
+compose/             Docker Compose: the whole platform on one machine, TLS by Caddy
+infra/scaleway/      Reference infrastructure: Talos cluster, managed DB + buckets, coturn,
+                     platform install, Argo CD applications
+docs/                Architecture and building blocks, operations, known issues
+tests/chart.sh       Chart contract tests (needs helm)
+tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
+tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
+tests/live.sh        A live published, recorded and published back as a video, on Compose (needs docker, jq)
+infra/**/tests/      Terraform tests with mocked providers (OpenTofu 1.8+): `tofu init && tofu test` in the module
+```
+
+## Licence
+
+Apache-2.0, see [LICENSE](LICENSE). The Ochocast application has its own licence in its repository.
