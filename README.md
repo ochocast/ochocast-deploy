@@ -13,6 +13,9 @@ Three ways to use it:
 | **Run it on your own Linux machine**, live streaming that scales, no cloud | [`infra/onprem/`](infra/onprem/) | 30 min |
 | **Copy the reference setup** (Scaleway + Talos + Argo CD) as is | [`infra/scaleway/`](infra/scaleway/) | half a day |
 
+Running it for a company: [`docs/production.md`](docs/production.md) gives a production values
+file, the checklist before go-live and what availability to expect.
+
 Each folder stands alone, so you can also take only one part, for example the Talos cluster
 module or the coturn relay. [`docs/architecture.md`](docs/architecture.md) describes every building
 block, what it needs, and which service replaces it at another provider.
@@ -109,7 +112,9 @@ helm install ochocast charts/ochocast -n ochocast \
 helm test ochocast -n ochocast
 ```
 
-The chart refuses to render with a clear message when something required is missing.
+The chart refuses to render with a clear message when something required is missing. Self
+sign-up is off: create the first accounts in the Keycloak admin console (`helm status` prints how
+to reach it). Upgrades: [`docs/upgrading.md`](docs/upgrading.md).
 
 ## Quick start (on-premises, with autoscaling)
 
@@ -156,16 +161,26 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   Chromium uploading through the site's "Publish video" page; OBS on a Mac publishing over NetBird
   (H264 and Opus received by a worker, a browser viewer on the live); `load.sh 4 60 300` scaling
   the SFU from 1 to 4 workers in about 75 seconds with 240 viewers connected.
-- **CI** has not run yet: the repository is not on GitHub.
-- **Chart contract:** `tests/chart.sh` (55 checks) renders every example, checks the on-premises
-  mode (SFU workers, autoscalers, public port, private CA), and checks that 21 broken configurations
-  are refused.
+- **Production hardening (0.3), on 2026-10-20** (`tests/k3d.sh` against `@8ad1c07`, images built
+  from source): two backend replicas sharing the chat through Redis, a two-pod Keycloak cluster,
+  the SFU control plane and a worker in the cluster, every pod non-root with all capabilities
+  dropped. The SFU's internal API is not routed from the Internet and refuses calls without the
+  token even inside the cluster; a speaker gets the stream key from the backend, anonymous users
+  do not; a live published over WHIP is recorded and published as a video; a worker being deleted
+  keeps its live until it ends, then stops; the nightly dump lands in S3 and restores on an empty
+  server (videos and Keycloak users counted); upgrade, restart and network policies as before.
+  The chat's authorisation is covered by the backend's unit tests.
+- **Chart contract:** `tests/chart.sh` renders every example and both GitOps environments, checks
+  the on-premises mode, the hardening (closed SFU routes, token everywhere, no capability, no
+  privileged pod, backups, separate database users, sign-up off, health probes, disruption budgets,
+  monitoring objects), and checks that 26 broken configurations are refused.
 - **Live streaming, on 2026-10-12:** a WHIP publisher (ffmpeg) into the SFU, a browser viewer decoding
   the stream (640x360, ~30 fps, audio and video), with `SFU_PUBLIC_IP=127.0.0.1` on Docker Desktop.
 - **linux/amd64, on 2026-10-12:** `tests/compose.sh` passes with all images built and run as amd64
   (emulated on Apple silicon). Native amd64 on Linux was run on 2026-10-19 (on-premises, above).
-- **Published images:** `.github/workflows/images.yml` passes actionlint; it has not run yet (the
-  repository is not on GitHub yet). Until it has, build the images yourself (`docs/operations.md`).
+- **Published images:** `.github/workflows/images.yml` (build, SBOM, provenance, signature, Trivy)
+  passes actionlint; it runs when `appVersion` changes on `main`. Until it has run for the current
+  `appVersion`, build the images yourself (`docs/operations.md`).
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
   rules that matter (SFU worker firewall, control plane key scope, name and length checks of
   `datastores/`). `datastores/` was applied on a real Scaleway
@@ -175,10 +190,10 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 ## Known issues
 
 Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
-app's migration history cannot build an empty database (the template works around it), the
-on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker pods elsewhere,
-`sfu.mode=kubernetes`), and ingress-nginx is no longer maintained
-upstream.
+app's migration history cannot build an empty database (the template works around it), there is
+no transcoding (videos play as uploaded), the on-demand SFU worker VMs only exist for Scaleway (the
+chart scales SFU worker pods elsewhere, `sfu.mode=kubernetes`), and the Scaleway cluster and
+platform modules have not been applied on a real account since 0.3.
 
 ## Repository map
 
@@ -188,7 +203,9 @@ compose/             Docker Compose: the whole platform on one machine, TLS by C
 infra/onprem/        One Linux machine: k3s, private CA, SeaweedFS, SFU workers autoscaled
 infra/scaleway/      Reference infrastructure: Talos cluster, managed DB + buckets, coturn,
                      platform install, Argo CD applications
-docs/                Architecture and building blocks, operations, known issues
+docs/                Architecture and building blocks, production guide, operations, upgrading, known issues
+CHANGELOG.md         What changed in each chart version
+SECURITY.md          Reporting a vulnerability, verifying images
 tests/chart.sh       Chart contract tests (needs helm)
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)

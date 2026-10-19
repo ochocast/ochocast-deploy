@@ -1,0 +1,48 @@
+# Traefik as a DaemonSet on every node's 80/443 (no cloud load balancer in front of Talos).
+deployment:
+  kind: DaemonSet
+hostNetwork: true
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate: { maxUnavailable: 1, maxSurge: 0 }
+service:
+  enabled: false
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+  name: traefik
+providers:
+  kubernetesIngress:
+    enabled: true
+ports:
+  web:
+    port: 80
+    # Let's Encrypt HTTP-01 checks are answered before the redirect.
+    allowACMEByPass: true
+    http:
+      redirections:
+        entryPoint: { to: websecure, scheme: https, permanent: true }
+  websecure:
+    port: 443
+    # Long-lived connections: chat websockets and video uploads.
+    transport:
+      respondingTimeouts:
+        readTimeout: 0
+# Binding 80/443 on the node needs root with NET_BIND_SERVICE only.
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities: { drop: [ALL], add: [NET_BIND_SERVICE] }
+  readOnlyRootFilesystem: true
+  runAsGroup: 0
+  runAsNonRoot: false
+  runAsUser: 0
+podSecurityContext:
+  runAsGroup: 0
+  runAsNonRoot: false
+  runAsUser: 0
+accessLog:
+  enabled: true
+metrics:
+  prometheus:
+    serviceMonitor:
+      enabled: false

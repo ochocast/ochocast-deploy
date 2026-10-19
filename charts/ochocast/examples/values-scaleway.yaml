@@ -29,9 +29,7 @@ objectStorage:
 
 # Keycloak runs in the release (oidc.mode bundled, the default), and lives are recorded.
 recorder:
-  enabled: true
-  persistence:
-    enabled: false                    # no StorageClass on the reference cluster: a restart loses a recording in progress
+  enabled: true                       # its volume uses the default StorageClass (scw-bssd, infra/scaleway/platform)
 
 sfu:
   mode: scaleway
@@ -42,14 +40,8 @@ sfu:
     workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
     managedTag: sfu-worker-production
     maxWorkers: 1
-    # The reference cluster has no StorageClass; set true once you have one.
-    persistence:
-      enabled: false
 
 ingress:
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-buffer-size: "128k"
+  className: traefik                  # HTTP to HTTPS redirect done by Traefik (infra/scaleway/platform)
   tls:
     clusterIssuer: letsencrypt

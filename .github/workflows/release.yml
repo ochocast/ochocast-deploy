@@ -1,0 +1,43 @@
+name: release
+
+# On a version tag (v0.3.0...): checks the tag matches the chart version, publishes the chart as a
+# signed OCI artifact, and creates the GitHub release. Install a release:
+#   helm install ochocast oci://ghcr.io/<owner>/charts/ochocast --version 0.3.0 -n ochocast ...
+on:
+  push:
+    tags: ["v*"]
+
+# Actions are pinned to commits (a tag can be moved); the comment names the release.
+permissions:
+  contents: write   # the GitHub release
+  packages: write   # the chart in ghcr.io
+  id-token: write   # keyless signing
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Tag matches the chart version
+        run: |
+          version=$(sed -n 's/^version: //p' charts/ochocast/Chart.yaml)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but chart version $version"; exit 1; }
+      - run: tests/chart.sh
+      - name: Publish and sign the chart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package charts/ochocast -d dist
+          helm push dist/ochocast-*.tgz "oci://ghcr.io/$owner/charts" 2>&1 | tee push.log
+          digest=$(sed -n 's/^Digest: //p' push.log)
+          cosign sign --yes "ghcr.io/$owner/charts/ochocast@$digest"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/ochocast-*.tgz --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md --verify-tag

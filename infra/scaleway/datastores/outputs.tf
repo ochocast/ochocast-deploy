@@ -18,6 +18,17 @@ output "db_passwords" {
   sensitive   = true
 }
 
+output "keycloak_databases" {
+  description = "Keycloak database and user per environment, for oidc.bundled.database."
+  value       = { for e in var.environments : e => { database = scaleway_rdb_database.keycloak[e].name, username = scaleway_rdb_user.keycloak[e].name } }
+}
+
+output "keycloak_db_passwords" {
+  description = "Put each into the environment's Keycloak database Secret (key: password)."
+  value       = { for e in var.environments : e => random_password.keycloak[e].result }
+  sensitive   = true
+}
+
 output "buckets" {
   description = "Bucket names per environment, for objectStorage.buckets."
   value = {

@@ -13,6 +13,8 @@ services:
     environment:
       CONTROL_PLANE_PORT: "8090"
       CONTROL_PLANE_STATE_FILE: /data/rooms.json
+      # Required on worker registration, room creation and recorder discovery (internal API).
+      SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
     volumes:
       - sfu_state:/data
 
@@ -28,11 +30,15 @@ services:
       # The control plane proxies WHIP and viewer requests to this address.
       SERVER_URL: http://sfu:8090
       CONTROL_PLANE_URL: http://sfu-controlplane:8090
+      SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
+      # On "docker compose stop": no new lives here, wait for the current ones to end.
+      DRAIN_TIMEOUT: 2h
       PUBLIC_IP: ${SFU_PUBLIC_IP:-}
       ICE_RELAY_ONLY: "false"
       ICE_UDP_PORT_MIN: ${SFU_UDP_PORT_MIN:-50000}
       ICE_UDP_PORT_MAX: ${SFU_UDP_PORT_MAX:-50100}
       STUN_SERVERS: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+    stop_grace_period: 2h
     ports:
       - "${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}:${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}/udp"
     depends_on:
@@ -51,6 +57,7 @@ services:
       KEYCLOAK_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
       RECORDING_USER_USERNAME: recorder
       RECORDING_USER_PASSWORD: ${KC_RECORDER_PASSWORD}
+      SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
     volumes:
       - recordings:/var/recordings
 
@@ -62,6 +69,7 @@ services:
     environment:
       CONTROL_PLANE_URL: http://sfu-controlplane:8090
       RECORDING_VM_URL: http://recorder:8080
+      SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
 
   caddy:
     volumes:

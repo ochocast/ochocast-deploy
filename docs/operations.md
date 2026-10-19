@@ -56,9 +56,14 @@ you leave their `existingSecret` empty; set them yourself under Argo CD or `helm
 | Secret (default name in examples) | Keys | Content |
 |---|---|---|
 | `ochocast-db` (external PostgreSQL only) | `password` | database user password |
-| `ochocast-s3` | `accessKey`, `secretKey` | S3 key pair |
+| `<release>-postgresql` (bundled PostgreSQL, generated) | `password`, `postgresPassword`, `keycloakPassword` | application user, `postgres` superuser (backups), Keycloak's user (`postgresql.bundled.existingSecret`) |
+| `ochocast-s3` | `accessKey`, `secretKey` | S3 key pair (also writes the database dumps) |
 | `ochocast-oidc` (generated with the bundled Keycloak) | `clientSecret` | secret of the backend Keycloak client (`oidc.existingSecret`) |
 | `ochocast-keycloak` (bundled Keycloak, generated) | `adminPassword`, `recorderPassword` | users `admin` and `recorder` (`oidc.bundled.existingSecret`) |
+| `ochocast-keycloak-db` (Keycloak in an external database) | `password` | Keycloak's database user (`oidc.bundled.database.existingSecret`) |
+| `ochocast-smtp` (optional) | `user`, `password` | SMTP login for Keycloak's e-mails (`oidc.bundled.smtp.existingSecret`) |
+| `sfu-control-token` (generated unless `sfu.mode=external`) | `token` | `SFU_CONTROL_TOKEN`, shared by the control plane, its workers, the backend and the recorder (`sfu.controlToken.existingSecret`) |
+| redis URL (`redis.mode=external` only) | `url` | `redis://[:password@]host:6379` (`redis.external.existingSecret`) |
 | `sfu-controlplane` (`sfu.mode=scaleway` only) | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID`, `TURN_SERVER`, `TURN_USERNAME`, `TURN_PASSWORD`, optional `SFU_REGISTRY_USERNAME`, `SFU_REGISTRY_PASSWORD` | all but the registry pair are outputs of `infra/scaleway/sfu-support`: a key limited to Instances in the SFU project |
 
 Create them however you like: `kubectl create secret`, Sealed Secrets (used by
@@ -75,10 +80,11 @@ Sealed Secrets only decrypt in the cluster whose key sealed them: back that key 
 
 ## First start and upgrades
 
-- On an **empty database**, the backend's `db-bootstrap` step creates the schema from the code and
-  marks every migration as applied (see known issues). It does nothing afterwards.
-- On **every start**, the backend applies pending migrations, then listens. The chart runs a single
-  backend replica, so two migrations never run at once.
+- On an **empty database**, the backend's `db-migrate` step creates the schema from the code and
+  marks every migration as applied (see known issues). It skips that step afterwards.
+- On **every rollout**, `db-migrate` applies pending migrations before the new backend pods start,
+  under a PostgreSQL advisory lock: with several replicas, one migrates and the others wait.
+- Upgrade with `helm upgrade --reset-then-reuse-values` ([upgrading](upgrading.md)).
 - Existing databases (for example the original Ochocast production) are untouched by the bootstrap:
   it only acts when no migration has ever been recorded.
 
@@ -93,15 +99,68 @@ rclone sync old-s3:prod-media new-s3:example-production-media  # once per bucket
 ```
 
 Restore the dump before the first backend start, so the bootstrap sees an initialised database.
-Keycloak users live in Keycloak's database (with the bundled Keycloak: the schema `keycloak` of the
-application database, so the dump above carries them). From a separate Keycloak, export the realm with users
+Keycloak users live in Keycloak's database: with the bundled Keycloak, the database `keycloak` of the
+bundled server (chart 0.3 and later: dump it too, or use `pg_dumpall`) or the schema `keycloak` of
+the application database (chart 0.2, carried by the dump above). From a separate Keycloak, export the realm with users
 (`kc.sh export --file realm.json --realm <realm> --users realm_file`) on the old server and import it on the new one.
+
+## Rotating secrets
+
+Change the value in the Secret (or its sealed version), then restart what reads it:
+
+| Secret | Restart |
+|---|---|
+| SFU control token | `kubectl rollout restart deploy/<release>-sfu-controlplane deploy/<release>-backend deploy/<release>-recorder statefulset/<release>-sfu-worker` (workers drain first; with `sfu.mode=scaleway`, new worker VMs get the new token, running ones keep the old one until they are replaced) |
+| S3 key | backend, recorder (the next backup job reads it by itself) |
+| Keycloak client secret | change it in the admin console first (client `nest-back` > Credentials), then the Secret, then restart backend and recorder |
+| Database passwords | `ALTER ROLE ... PASSWORD` first, then the Secret, then restart backend (application user) or Keycloak (its user) |
 
 ## Backups
 
 | What | How |
 |---|---|
-| PostgreSQL | managed service backups, or `pg_dump` on a schedule for the bundled mode. Test a restore. |
-| S3 | bucket versioning or `rclone sync` to a second provider |
-| Keycloak | bundled: inside the PostgreSQL backup (schema `keycloak`); otherwise its database, or a realm export |
+| PostgreSQL, bundled | every night (`postgresql.bundled.backup.schedule`), `pg_dumpall` of the server (application, Keycloak, roles) gzipped to `s3://<backups bucket>/postgresql/`, kept `retentionDays`. Alerts `OchocastBackupFailed` and `OchocastBackupLate`. |
+| PostgreSQL, external | your database service's backups (the Scaleway module keeps 14 daily backups). |
+| S3 | bucket versioning, or `rclone sync` to a second provider |
+| Keycloak | bundled: inside the PostgreSQL backup (its own database); otherwise its database, or a realm export |
 | Sealed Secrets key, Terraform state | encrypted, outside Git |
+
+Take one now (before an upgrade, for example):
+
+```bash
+kubectl -n ochocast create job --from=cronjob/ochocast-postgresql-backup backup-$(date +%s)
+```
+
+### Restoring the bundled database
+
+```bash
+# 1. Stop what writes to the database.
+kubectl -n ochocast scale deploy/ochocast-backend deploy/ochocast-keycloak --replicas=0
+# 2. Fetch the dump (any S3 client; here rclone with the release's key).
+rclone copy s3:<backups bucket>/postgresql/ochocast-<date>.sql.gz .
+# 3. Load it: the dump drops and recreates every database and role it contains.
+gunzip -c ochocast-<date>.sql.gz | kubectl -n ochocast exec -i statefulset/ochocast-postgresql -- psql -U postgres
+# 4. Start again (your replica counts).
+kubectl -n ochocast scale deploy/ochocast-backend deploy/ochocast-keycloak --replicas=2
+```
+
+`tests/k3d.sh` restores the night's dump on an empty server and counts the videos and Keycloak
+users, on every CI run. Do the same on your own instance once, then after each major upgrade.
+
+## Monitoring
+
+With the Prometheus Operator (kube-prometheus-stack), `metrics.serviceMonitor.enabled` scrapes
+Keycloak and, in `scaleway` mode, the SFU control plane's autoscaler; `metrics.prometheusRule.enabled`
+adds these alerts:
+
+| Alert | Fires when |
+|---|---|
+| `OchocastComponentDown` (critical) | a Deployment or StatefulSet of the release has no ready pod for 5 minutes |
+| `OchocastPodRestarting` | a pod restarts more than 3 times in 30 minutes |
+| `OchocastVolumeFilling` | a volume of the release is more than 85% full |
+| `OchocastBackupFailed` | a database backup job failed |
+| `OchocastBackupLate` (critical) | no successful backup for 26 hours |
+| `OchocastSFUAtCapacity` | the SFU workers stayed at `maxReplicas` for 15 minutes |
+
+Route them to people in Alertmanager. Each pod also logs to stdout: ship them with your cluster's
+log collector (Loki, Elastic, your cloud's).

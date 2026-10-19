@@ -2,26 +2,37 @@
 {{- $name := printf "%s-postgresql" (include "ochocast.fullname" .) -}}
 {{- $pg := .Values.postgresql.bundled -}}
 {{- if not $pg.existingSecret }}
-{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- $keys := list "password" }}
+{{- if ne $pg.superuser $pg.username }}{{ $keys = append $keys "postgresPassword" }}{{ end }}
+{{- if include "ochocast.kc.dedicatedDb" . }}{{ $keys = append $keys "keycloakPassword" }}{{ end }}
+{{ include "ochocast.generatedSecret" (dict "root" . "name" $name "component" "postgresql" "keys" $keys) }}
+---
+{{- end }}
 apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
-  name: {{ $name }}
+  name: {{ $name }}-init
   labels:
     {{- include "ochocast.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgresql
-  annotations:
-    # Survives "helm uninstall" so the data volume and its password stay paired.
-    helm.sh/resource-policy: keep
-type: Opaque
 data:
-  {{- if $existing }}
-  password: {{ index $existing.data "password" }}
-  {{- else }}
-  password: {{ randAlphaNum 32 | b64enc }}
-  {{- end }}
+  # Runs once, when the data volume is empty. The application and Keycloak each get their own user
+  # (not a superuser) and database; "postgres" stays the only superuser (backups, maintenance).
+  10-ochocast.sh: |
+    set -eu
+    {{- if ne $pg.superuser $pg.username }}
+    psql -v ON_ERROR_STOP=1 -v pw="$APP_PASSWORD" <<'SQL'
+    CREATE ROLE {{ $pg.username }} LOGIN PASSWORD :'pw';
+    CREATE DATABASE {{ $pg.database }} OWNER {{ $pg.username }};
+    SQL
+    {{- end }}
+    {{- if include "ochocast.kc.dedicatedDb" . }}
+    psql -v ON_ERROR_STOP=1 -v pw="$KEYCLOAK_PASSWORD" <<'SQL'
+    CREATE ROLE keycloak LOGIN PASSWORD :'pw';
+    CREATE DATABASE keycloak OWNER keycloak;
+    SQL
+    {{- end }}
 ---
-{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -40,6 +51,8 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "postgresql") | nindent 8 }}
     spec:
+      # The image's "postgres" user (uid 70 on Alpine) owns the data volume.
+      {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 70) | nindent 6 }}
       containers:
         - name: postgresql
           image: {{ $pg.image | quote }}
@@ -47,42 +60,41 @@ spec:
             - name: postgresql
               containerPort: 5432
           env:
-            - name: POSTGRES_DB
-              value: {{ $pg.database | quote }}
-            - name: POSTGRES_USER
-              value: {{ $pg.username | quote }}
+            - { name: POSTGRES_USER, value: {{ $pg.superuser | quote }} }
+            {{- if eq $pg.superuser $pg.username }}
+            - { name: POSTGRES_DB, value: {{ $pg.database | quote }} }
+            {{- end }}
             - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "ochocast.pg.secretName" . }}
-                  key: password
+              valueFrom: { secretKeyRef: { name: {{ include "ochocast.pg.secretName" . }}, key: {{ include "ochocast.pg.superuserKey" . }} } }
+            - name: APP_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ochocast.pg.secretName" . }}, key: password } }
+            {{- if include "ochocast.kc.dedicatedDb" . }}
+            - name: KEYCLOAK_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ochocast.pg.secretName" . }}, key: keycloakPassword } }
+            {{- end }}
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           readinessProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["pg_isready", "-U", {{ $pg.superuser | quote }}, "-h", "127.0.0.1"]
             periodSeconds: 10
           livenessProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["pg_isready", "-U", {{ $pg.superuser | quote }}, "-h", "127.0.0.1"]
             periodSeconds: 30
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 70) | nindent 10 }}
           resources:
             {{- toYaml $pg.resources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init
+          configMap:
+            name: {{ $name }}-init
+      {{- include "ochocast.scheduling" . | nindent 6 }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -109,4 +121,92 @@ spec:
     - name: postgresql
       port: 5432
       targetPort: postgresql
+{{- if $pg.backup.enabled }}
+{{- $b := $pg.backup }}
+---
+# Dumps every database (pg_dumpall: application, Keycloak, roles) and copies it to S3. A failed run
+# is retried twice, then shows as a failed Job (alert: OchocastBackupFailed).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}-backup
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ $b.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "ochocast.selectorLabels" (dict "root" . "component" "backup") | nindent 12 }}
+        spec:
+          restartPolicy: OnFailure
+          {{- include "ochocast.podSecurity" (dict "root" .) | nindent 10 }}
+          initContainers:
+            - name: dump
+              image: {{ $pg.image | quote }}
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  f=/backup/ochocast-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+                  pg_dumpall --clean --if-exists | gzip > "$f"
+                  echo "dumped $(du -h "$f" | cut -f1) to $f"
+              env:
+                - { name: PGHOST, value: {{ $name | quote }} }
+                - { name: PGUSER, value: {{ $pg.superuser | quote }} }
+                - { name: PGDATABASE, value: {{ $pg.database | quote }} }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: {{ include "ochocast.pg.secretName" . }}, key: {{ include "ochocast.pg.superuserKey" . }} } }
+              {{- include "ochocast.containerSecurity" (dict "root" . "user" 70 "readOnly" true) | nindent 14 }}
+              resources:
+                {{- toYaml $b.resources | nindent 16 }}
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          containers:
+            - name: upload
+              image: {{ $b.image | quote }}
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  dest="s3:{{ .Values.objectStorage.buckets.backups }}/postgresql"
+                  rclone mkdir "s3:{{ .Values.objectStorage.buckets.backups }}"
+                  rclone copy /backup "$dest"
+                  rclone delete --min-age {{ $b.retentionDays }}d "$dest"
+                  echo "backups kept:"; rclone lsl "$dest"
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
+                - { name: RCLONE_CONFIG_S3_TYPE, value: s3 }
+                - { name: RCLONE_CONFIG_S3_PROVIDER, value: Other }
+                - { name: RCLONE_CONFIG_S3_ENDPOINT, value: {{ .Values.objectStorage.endpoint | quote }} }
+                - { name: RCLONE_CONFIG_S3_REGION, value: {{ .Values.objectStorage.region | quote }} }
+                - { name: RCLONE_CONFIG_S3_FORCE_PATH_STYLE, value: "true" }
+                - name: RCLONE_CONFIG_S3_ACCESS_KEY_ID
+                  valueFrom: { secretKeyRef: { name: {{ .Values.objectStorage.existingSecret }}, key: accessKey } }
+                - name: RCLONE_CONFIG_S3_SECRET_ACCESS_KEY
+                  valueFrom: { secretKeyRef: { name: {{ .Values.objectStorage.existingSecret }}, key: secretKey } }
+                {{- include "ochocast.trustedCA.env" . | nindent 16 }}
+              {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 14 }}
+              resources:
+                {{- toYaml $b.resources | nindent 16 }}
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+                - { name: tmp, mountPath: /tmp }
+                {{- include "ochocast.trustedCA.mount" . | nindent 16 }}
+          volumes:
+            - { name: backup, emptyDir: {} }
+            - { name: tmp, emptyDir: {} }
+            {{- include "ochocast.trustedCA.volume" . | nindent 12 }}
+          {{- include "ochocast.scheduling" . | nindent 10 }}
+{{- end }}
 {{- end }}

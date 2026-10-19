@@ -7,7 +7,7 @@ ok()  { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 
 # The site and its storage (s3.<host>: the browser uploads video parts there with signed URLs).
-curl_() { curl -s --resolve "$host:80:127.0.0.1" --resolve "s3.$host:80:127.0.0.1" "$@"; }
+curl_() { curl -s --resolve "$host:80:127.0.0.1" --resolve "s3.$host:80:127.0.0.1" --resolve "sfu.$host:80:127.0.0.1" "$@"; }
 # curl drops the Secure cookies Keycloak sets over plain http; keep them by hand. Body on stdout, headers in $tmp/h.
 kc() {
   curl_ -D "$tmp/h" -H "Cookie: $(paste -sd';' "$tmp/cookies" 2>/dev/null)" "$@"
@@ -88,4 +88,32 @@ video_plays() {
   local url
   url=$(curl_ -H "Authorization: Bearer $token" "$base/api/videos/media/$vid")
   curl_ -o "$tmp/got.mp4" "$url" && cmp -s "$tmp/got.mp4" "$tmp/t.mp4"
+}
+
+api() { curl_ -H "Authorization: Bearer $token" "$base/api/$@"; }
+
+# Creates an event and a track owned by the signed-in user (the frontend's first call creates the
+# application user). Sets $event and $track.
+create_event_track() {
+  local now later body
+  api users/login >/dev/null
+  docker run --rm -v "$tmp:/out" "$ffmpeg_image" -loglevel error -y -f lavfi -i testsrc=size=320x180 -frames:v 1 /out/cover.jpg >/dev/null 2>&1
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) later=$(date -u -v+2H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)
+  event=$(api events -F name=Smoke -F description=smoke -F "startDate=$now" -F "endDate=$later" -F 'tags=[]' \
+    -F "miniature=@$tmp/cover.jpg;type=image/jpeg" | jq -r '.id // empty')
+  [ -n "$event" ] && ok "event created" || bad "event creation"
+  # JSON bodies built with printf: inside "$( )" escaped quotes are lost and bash brace-expands {a,b}.
+  body=$(printf '{"name":"Live smoke","description":"smoke","keywords":[],"speakers":[],"eventId":"%s","startDate":"%s","endDate":"%s"}' "$event" "$now" "$later")
+  track=$(api tracks -H 'Content-Type: application/json' -d "$body" | jq -r '.id // empty')
+  [ -n "$track" ] && ok "track created" || bad "track creation"
+}
+
+# Opens the track's live room through the backend, as a speaker's browser does. Sets $key.
+open_live_room() {
+  local resp
+  resp=$(api "tracks/$track/live-room" -X POST)
+  key=$(jq -r '.key // empty' <<<"$resp")
+  [ -n "$key" ] && ok "speaker gets the room key from the backend" || bad "live room refused: $resp"
+  [ "$(curl_ -o /dev/null -w '%{http_code}' -X POST "$base/api/tracks/$track/live-room")" = 401 ] \
+    && ok "anonymous users cannot open a live room" || bad "live room opened anonymously"
 }

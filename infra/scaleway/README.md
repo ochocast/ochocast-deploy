@@ -2,8 +2,8 @@
 
 The setup the Ochocast team runs, cleaned up: a Talos Linux Kubernetes cluster on Scaleway
 Instances, managed PostgreSQL and Object Storage on the private network, a coturn relay, the
-platform (ingress-nginx, cert-manager, Sealed Secrets, Argo CD), and Argo CD applications for
-staging and production.
+platform (Traefik, cert-manager, Sealed Secrets, metrics-server, the Scaleway CSI driver, Argo CD,
+optionally kube-prometheus-stack), and Argo CD applications for staging and production.
 
 Keycloak runs inside each environment's release (step 6), and the application images are the public
 ones this repository publishes ([`docs/operations.md`](../../docs/operations.md#images)).
@@ -13,15 +13,18 @@ Each Terraform folder is an independent root module with its own state; take onl
 | Folder | Creates |
 |---|---|
 | `cluster/` | private network, security groups, control plane and worker Instances, Talos config, kubeconfig |
-| `datastores/` | managed PostgreSQL (private endpoint, daily backups), one database + user per environment, 4 buckets per environment with CORS, one storage key per environment (separate credentials, not isolation: see `docs/known-issues.md`) |
+| `datastores/` | managed PostgreSQL (private endpoint, high availability, 14 daily backups), per environment a database + user for the application and another for Keycloak, 4 buckets per environment with CORS, one storage key per environment (separate credentials, not isolation: see `docs/known-issues.md`) |
 | `sfu-support/` | security group for on-demand SFU worker VMs, the control plane's API key (Instances only), coturn relay (+ DNS record) |
 | `modules/sfu-worker-security-group/` | used by `sfu-support` |
-| `platform/` | `install.sh`: pinned Helm releases + Argo CD + Let's Encrypt issuer |
+| `platform/` | `install.sh`: pinned Helm releases (values in `*-values.yaml`) + Argo CD + Let's Encrypt issuer |
 | `gitops/` | Argo CD applications, values per environment, `sealed/` folders for encrypted Secrets |
 
 ## Order
 
 Credentials: `export SCW_ACCESS_KEY=... SCW_SECRET_KEY=...` (an IAM application limited to the project).
+State: create a private, versioned bucket for the Terraform state once, copy `backend.hcl.example`
+to `backend.hcl`, and run every `tofu init` below as
+`tofu init -backend-config=../backend.hcl -backend-config="key=<module>.tfstate"` (see "State").
 
 1. **Talos image.** Once per Talos version: download the Scaleway image of your Talos version from
    the Talos Image Factory, convert it to QCOW2 (`zstd -d` then `qemu-img convert -O qcow2`),
@@ -50,8 +53,11 @@ Credentials: `export SCW_ACCESS_KEY=... SCW_SECRET_KEY=...` (an IAM application 
    (`scw_access_key`, `scw_secret_key`, `scw_default_project_id`, `turn_*`). The control plane
    reaches the workers from the public IP of whichever node runs it, so every node address is
    allowed. Re-apply after adding or replacing nodes.
-5. **Platform.** `ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml platform/install.sh`.
-   Back up the Sealed Secrets key as it prints.
+5. **Platform.** `ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml CSI_SCW_ACCESS_KEY=...
+   CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 platform/install.sh` (the CSI key: an
+   IAM application with the Instances and Block Storage permission sets on the cluster's project).
+   Back up the Sealed Secrets key as it prints. Route the alerts: Alertmanager's receivers in
+   `platform/monitoring-values.yaml`.
 6. **Keycloak.** Nothing to install: the chart runs one Keycloak per environment
    (`oidc.mode: bundled`, its own users), on `<host>/auth`, with the realm imported. Its client
    secret and its `admin`/`recorder` passwords come from two Secrets you seal in step 7
@@ -60,50 +66,37 @@ Credentials: `export SCW_ACCESS_KEY=... SCW_SECRET_KEY=...` (an IAM application 
 7. **Secrets.** Seal the Secrets listed in `../../docs/operations.md` into
    `gitops/environments/<env>/sealed/`.
 8. **Applications.** Fill `gitops/environments/<env>/values.yaml` from the outputs, replace
-   `REPO_URL` in `gitops/applications.yaml` with your private copy of this repository, give Argo CD
-   a read-only deploy key on it, then `kubectl apply -f gitops/applications.yaml`.
+   `REPO_URL` in `gitops/applications.yaml` with your private copy of this repository, create its
+   `production` branch from `main`, protect both branches, give Argo CD a read-only deploy key on
+   it, then `kubectl apply -f gitops/applications.yaml`.
 9. **DNS.** Point `<host>` and `sfu.<host>` of each environment at the `ingress_ips` output.
 
-**Deploying a new version** is a commit: set `image.tag` in
+**Deploying a new version** is two pull requests. First, on `main`: set `image.tag` in
 `gitops/environments/staging/values.yaml` to an application commit published by
-`.github/workflows/images.yml` (any `appVersion` this repository has had), check staging, then copy
-the same tag into `production/values.yaml`. Argo CD deploys each merge to `main`.
+`.github/workflows/images.yml` (any `appVersion` this repository has had); Argo CD deploys it to
+staging. Once staging is checked, copy the same tag into `production/values.yaml` on `main`, then
+open a pull request from `main` to `production`: its merge is what Argo CD deploys to production.
+Chart changes follow the same path, so production never runs a chart staging has not run.
 
 Your copy of this repository holds your environment's values: keep it **private**, and start it
 without the history of any repository that ever contained credentials.
 
 ## State
 
-Nothing here configures remote state. Before a team uses it, add to each root module:
-
-```hcl
-terraform {
-  backend "s3" {
-    bucket                      = "your-terraform-state"
-    key                         = "cluster/terraform.tfstate"   # one key per module
-    region                      = "fr-par"
-    endpoints                   = { s3 = "https://s3.fr-par.scw.cloud" }
-    use_path_style              = true
-    skip_credentials_validation = true
-    skip_region_validation      = true
-    skip_requesting_account_id  = true
-  }
-}
-```
-
-The state contains the kubeconfig, database passwords and storage keys: use a private,
-versioned bucket and never run two applies at once.
+Every root module stores its state in an S3 bucket (`backend "s3" {}`, settings in
+`backend.hcl`, one `key` per module, locking with OpenTofu 1.10+). The state contains the
+kubeconfig, database passwords and storage keys: keep the bucket private and versioned, and give
+its key only to the people who apply.
 
 ## Choices you can change
 
 - `cni = "none"` in `cluster/` then install Cilium or Calico, if you need NetworkPolicy. Not with
-  the ingress-nginx of `platform/` as is: it runs with `hostNetwork`, so its traffic comes from the
-  node, not from the `ingress-nginx` namespace the chart's policies allow, and the site goes dark.
-  Switch to a controller behind a Service (or a cloud load balancer) first.
-- `controlplane_count = 3` for a control plane that survives a node loss (put a load balancer or
-  DNS name in front of the API and use it as the endpoint).
-- Replace ingress-nginx, which is no longer maintained upstream, by another controller: set the
-  chart's `ingress.className` and the ClusterIssuer's `ingressClassName`.
+  the Traefik of `platform/` as is: it runs with `hostNetwork`, so its traffic comes from the node,
+  not from the `traefik` namespace the chart's policies allow, and the site goes dark. Put the
+  controller behind a Service (or a cloud load balancer) first.
+- `controlplane_count = 1`, `worker_count = 1`, `db_high_availability = false` and a `DB-DEV-*` node
+  type for a cheap staging-only cluster. The defaults (3, 2, true, `DB-PRO2-XXS`) survive a node loss;
+  put a load balancer or DNS name in front of the Kubernetes API and use it as the endpoint.
 - Swap Scaleway Kubernetes Kapsule for `cluster/` entirely: the chart only needs a cluster.
 
 ## Differences from the original repository

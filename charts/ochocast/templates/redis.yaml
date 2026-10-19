@@ -1,0 +1,56 @@
+{{- if eq .Values.redis.mode "bundled" -}}
+{{- $name := printf "%s-redis" (include "ochocast.fullname" .) -}}
+# Relays chat messages between backend replicas (socket.io Redis adapter). Nothing is stored:
+# no volume, and a restart only drops the messages in flight.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "redis") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "redis") | nindent 8 }}
+    spec:
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
+      containers:
+        - name: redis
+          image: {{ .Values.redis.bundled.image | quote }}
+          args: ["valkey-server", "--save", "", "--appendonly", "no", "--protected-mode", "no"]
+          ports:
+            - { name: redis, containerPort: 6379 }
+          readinessProbe:
+            exec: { command: ["valkey-cli", "ping"] }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: redis }
+            periodSeconds: 20
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 999 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml .Values.redis.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: data, emptyDir: {} }
+      {{- include "ochocast.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "redis") | nindent 4 }}
+  ports:
+    - { name: redis, port: 6379, targetPort: redis }
+{{- end }}

@@ -2,10 +2,21 @@
   "realm": "ochocast",
   "enabled": true,
   "sslRequired": "${KEYCLOAK_SSL_REQUIRED}",
-  "registrationAllowed": true,
+  "registrationAllowed": ${KEYCLOAK_REGISTRATION_ALLOWED:false},
   "loginWithEmailAllowed": true,
-  "resetPasswordAllowed": false,
+  "resetPasswordAllowed": ${KEYCLOAK_EMAIL_ENABLED:false},
+  "verifyEmail": ${KEYCLOAK_EMAIL_ENABLED:false},
   "bruteForceProtected": true,
+  "passwordPolicy": "length(12) and notUsername and notEmail and passwordHistory(3)",
+  "smtpServer": {
+    "host": "${KEYCLOAK_SMTP_HOST:}",
+    "port": "${KEYCLOAK_SMTP_PORT:587}",
+    "from": "${KEYCLOAK_SMTP_FROM:}",
+    "starttls": "${KEYCLOAK_SMTP_STARTTLS:true}",
+    "auth": "${KEYCLOAK_SMTP_AUTH:false}",
+    "user": "${KEYCLOAK_SMTP_USER:}",
+    "password": "${KEYCLOAK_SMTP_PASSWORD:}"
+  },
   "clients": [
     {
       "clientId": "ochocast",

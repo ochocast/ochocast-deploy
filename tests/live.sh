@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../compose"
 tmp=$(mktemp -d)
 cp env.example "$tmp/env"
 sed -i.bak "s|^OCHOCAST_SRC=.*|OCHOCAST_SRC=${OCHOCAST_SRC:-../../ochocast}|" "$tmp/env"
-for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY; do
+for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY SFU_CONTROL_TOKEN; do
   sed -i.bak "s|^$k=\$|$k=$(openssl rand -hex 24)|" "$tmp/env"
 done
 # Empty SFU_PUBLIC_IP: the worker offers its address on the Compose network, where the publisher and the
@@ -29,24 +29,23 @@ for _ in $(seq 60); do [ "$(curl_ -o /dev/null -w '%{http_code}' $base/auth/real
 for _ in $(seq 30); do dc logs sfu-controlplane 2>&1 | grep -qi 'register' && break; sleep 2; done
 register_token >/dev/null
 [ -n "$token" ] && ok "signed in" || { bad "sign-in"; exit 1; }
-api() { curl_ -H "Authorization: Bearer $token" "$base/api/$@"; }
-api users/login >/dev/null   # the frontend's first call: creates the application user
+
+echo "[SFU: internal API closed]"
+for path in /control/topology /control/register_sfu /room/create /room/exists /recorder; do
+  [ "$(curl_ -o /dev/null -w '%{http_code}' "http://sfu.$host$path")" = 404 ] || bad "$path public on the SFU host"
+done
+ok "internal SFU API not routed from the Internet"
+dc logs sfu-controlplane 2>&1 | grep -q 'Registered SFU: sfu-1' && ok "worker registered with the control token" || bad "worker not registered"
+[ "$(dc exec -T backend wget -q -O /dev/null --post-data '{}' http://sfu-controlplane:8090/control/register_sfu 2>&1 | grep -c 401)" = 1 ] \
+  && ok "control plane refuses a worker without the token" || bad "worker registration open on the Compose network"
 
 echo "[event and track]"
-docker run --rm -v "$tmp:/out" "$ffmpeg_image" -loglevel error -f lavfi -i testsrc=size=320x180 -frames:v 1 /out/cover.jpg >/dev/null 2>&1
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ) later=$(date -u -v+2H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)
-event=$(api events -F name=Smoke -F description=smoke -F "startDate=$now" -F "endDate=$later" -F 'tags=[]' \
-  -F "miniature=@$tmp/cover.jpg;type=image/jpeg" | jq -r '.id // empty')
-[ -n "$event" ] && ok "event created" || bad "event creation"
-# JSON bodies built with printf: inside "$( )" escaped quotes are lost and bash brace-expands {a,b}.
-body=$(printf '{"name":"Live smoke","description":"smoke","keywords":[],"speakers":[],"eventId":"%s","startDate":"%s","endDate":"%s"}' "$event" "$now" "$later")
-track=$(api tracks -H 'Content-Type: application/json' -d "$body" | jq -r '.id // empty')
-[ -n "$track" ] && ok "track created" || bad "track creation"
+create_event_track
 
 echo "[live]"
 # The track is the room: the backend stops a recording by track id.
-key=$(curl_ http://sfu.$host/room/create -H 'Content-Type: application/json' -d "$(printf '{"room_id":"%s"}' "$track")" | jq -r '.key // empty')
-[ -n "$key" ] && ok "room created on the control plane" || bad "room creation"
+open_live_room
+! curl_ "http://sfu.$host/room/status?room_id=$track" | grep -q "$key" && ok "room key hidden from anonymous room status" || bad "room key leaked"
 docker run -d --rm --name ochocast-live-publisher --network ochocast-live_default "$ffmpeg_image" -loglevel error -re \
   -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 90 \
   -c:v libx264 -profile:v baseline -tune zerolatency -pix_fmt yuv420p -g 30 -c:a libopus -ar 48000 -ac 2 \

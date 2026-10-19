@@ -58,9 +58,8 @@ spec:
             matchLabels:
               {{- toYaml $sel | nindent 14 }}
 ---
-# Outbound: DNS, the release's own pods, the ingress controller (public URLs that come back into the
-# cluster, such as the bundled Keycloak), and HTTP(S)/PostgreSQL to external services (Keycloak, S3,
-# managed database, Scaleway API), plus any port written in their URLs.
+# Outbound for every pod: DNS, the release's own pods, and the ingress controller (public URLs that
+# come back into the cluster, such as the bundled Keycloak).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -84,6 +83,23 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}
+---
+# Outbound to services outside the cluster, only for the components that call them: HTTP(S) and
+# PostgreSQL to Keycloak, S3, a managed database, the Scaleway API and identity providers, SMTP for
+# Keycloak, plus any port written in their URLs. The frontend, PostgreSQL and Redis get none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-egress-external
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [backend, keycloak, recorder, sfu-controlplane, backup] }
+  policyTypes: [Egress]
+  egress:
     - ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 80 }
@@ -92,6 +108,12 @@ spec:
         {{- end }}
         {{- range $urlPorts }}
         - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+        {{- if and (eq .Values.oidc.mode "bundled") .Values.oidc.bundled.smtp.host }}
+        - { protocol: TCP, port: {{ .Values.oidc.bundled.smtp.port }} }
+        {{- end }}
+        {{- if .Values.oidc.bundled.database.host }}
+        - { protocol: TCP, port: {{ .Values.oidc.bundled.database.port }} }
         {{- end }}
 {{- if eq .Values.sfu.mode "kubernetes" }}
 {{- $k := .Values.sfu.kubernetes }}
@@ -135,5 +157,11 @@ spec:
   egress:
     - ports:
         - { protocol: UDP }
+        {{- if eq .Values.sfu.mode "kubernetes" }}
+        # It negotiates with the worker carrying the live on that worker's signalling port.
+        - protocol: TCP
+          port: {{ .Values.sfu.kubernetes.signallingPort }}
+          endPort: {{ add .Values.sfu.kubernetes.signallingPort .Values.sfu.kubernetes.autoscaling.maxReplicas -1 }}
+        {{- end }}
 {{- end }}
 {{- end }}

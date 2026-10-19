@@ -1,0 +1,6 @@
+# Block Storage volumes for PersistentVolumeClaims. scw-bssd is the default StorageClass.
+controller:
+  scaleway:
+    existingSecretName: scaleway-csi
+# No VolumeSnapshot CRDs on the reference cluster.
+volumeSnapshotClasses: []

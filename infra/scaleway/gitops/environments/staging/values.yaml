@@ -1,11 +1,14 @@
 # Staging. Fill from the outputs of ../../../datastores and ../../../sfu-support.
 # The Secrets named below come from ./sealed (see docs/operations.md, "Secrets", at the repository root).
+# Argo CD renders with "helm template": every Secret the chart would generate is given here instead.
 host: staging.example.org
 
 # Images: the public ones this repository publishes (chart defaults). The tag is an application commit published by .github/workflows/images.yml
-# (README: "Deploying a new version").
+# (any appVersion this repository has had).
 image:
-  tag: "88af2ede0b21aadde59d3e6dcb91479ef121f834"
+  tag: "8ad1c07087738a834660d737b3b48a14eba6b403"
+
+# One of each: staging only checks a version before production.
 
 postgresql:
   mode: external
@@ -26,31 +29,46 @@ objectStorage:
     profilePicture: example-ochocast-staging-profile-picture
     branding: example-ochocast-staging-branding
 
-# Keycloak runs in the release, one per environment (its own users). Argo CD renders with
-# "helm template", so its generated Secrets would change on every sync: they come from ./sealed.
+# Keycloak runs in the release, one per environment (its own users), in its own database
+# (datastores outputs keycloak_databases and keycloak_db_passwords).
 oidc:
   existingSecret: ochocast-oidc     # key: clientSecret
   bundled:
     existingSecret: ochocast-keycloak  # keys: adminPassword, recorderPassword
+    replicas: 1
+    # Accounts are created by an administrator or come from the company's identity provider.
+    registrationAllowed: false
+    smtp:
+      host: smtp.example.org        # password reset and e-mail checks
+      from: no-reply@example.org
+      existingSecret: ochocast-smtp # keys: user, password
+    database:
+      host: 10.10.1.10
+      name: keycloak_staging
+      username: keycloak_staging
+      existingSecret: ochocast-keycloak-db  # key: password
 
 recorder:
-  enabled: true
-  persistence:
-    enabled: false                  # the reference cluster has no StorageClass
+  enabled: true                     # its recordings volume uses the platform's scw-bssd StorageClass
 
 sfu:
   mode: scaleway
+  controlToken:
+    existingSecret: sfu-control-token  # key: token
   scaleway:
     host: sfu-staging.example.org
     credentialsSecret: sfu-controlplane
     workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
     managedTag: sfu-worker-staging
-    persistence:
-      enabled: false                # the reference cluster has no StorageClass
 
 ingress:
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-buffer-size: "128k"
+  className: traefik
   tls:
     clusterIssuer: letsencrypt
+
+# Alerts in the platform's kube-prometheus-stack (MONITORING=1 in platform/install.sh).
+metrics:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true

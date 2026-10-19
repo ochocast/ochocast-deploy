@@ -178,6 +178,11 @@ data:
 {{- if eq .Values.postgresql.mode "bundled" }}password{{ else }}{{ .Values.postgresql.external.passwordKey }}{{ end -}}
 {{- end -}}
 
+{{/* The bundled server's superuser and the Secret key of its password. */}}
+{{- define "ochocast.pg.superuserKey" -}}
+{{- if eq .Values.postgresql.bundled.superuser .Values.postgresql.bundled.username }}password{{ else }}postgresPassword{{ end -}}
+{{- end -}}
+
 {{- define "ochocast.pg.env" -}}
 - name: PG_HOST
   value: {{ include "ochocast.pg.host" . | quote }}
@@ -215,4 +220,153 @@ data:
   value: {{ .Values.objectStorage.buckets.media | quote }}
 - name: STOCK_MINIATURE_BUCKET
   value: {{ .Values.objectStorage.buckets.miniature | quote }}
+{{- end -}}
+
+{{/* One ServiceAccount for the release; no pod mounts its token (none calls the Kubernetes API). */}}
+{{- define "ochocast.serviceAccountName" -}}
+{{- include "ochocast.fullname" . -}}
+{{- end -}}
+
+{{/* Pod-level hardening: RuntimeDefault seccomp, an optional fsGroup, plus podSecurityContext.
+     usage: include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) */}}
+{{- define "ochocast.podSecurity" -}}
+{{- $ctx := dict -}}
+{{- if .root.Values.securityContext.enabled -}}
+{{- $_ := set $ctx "seccompProfile" (dict "type" "RuntimeDefault") -}}
+{{- with .fsGroup }}{{ $_ := set $ctx "fsGroup" . }}{{ $_ := set $ctx "fsGroupChangePolicy" "OnRootMismatch" }}{{ end -}}
+{{- end -}}
+{{- $ctx = mergeOverwrite $ctx (deepCopy .root.Values.podSecurityContext) -}}
+{{- with $ctx }}
+securityContext:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+serviceAccountName: {{ include "ochocast.serviceAccountName" .root }}
+automountServiceAccountToken: false
+{{- end -}}
+
+{{/* Container hardening. usage: include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true)
+     "user" 0 keeps the image's root user with only the capabilities in "add" (the frontend's nginx). */}}
+{{- define "ochocast.containerSecurity" -}}
+{{- if .root.Values.securityContext.enabled }}
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+    {{- with .add }}
+    add: {{ toJson . }}
+    {{- end }}
+  {{- if .user }}
+  runAsNonRoot: true
+  runAsUser: {{ .user }}
+  runAsGroup: {{ .user }}
+  {{- end }}
+  readOnlyRootFilesystem: {{ .readOnly | default false }}
+{{- end }}
+{{- end -}}
+
+{{/* Soft spread of a component's replicas over nodes. usage: include "ochocast.spread" (dict "root" . "component" "backend") */}}
+{{- define "ochocast.spread" -}}
+{{- if .root.Values.topologySpread }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        {{- include "ochocast.selectorLabels" . | nindent 8 }}
+{{- end }}
+{{- end -}}
+
+{{/* Scheduling settings shared by every pod. */}}
+{{- define "ochocast.scheduling" -}}
+{{- with .Values.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* Secret with the SFU control token ("token"). */}}
+{{- define "ochocast.sfuControl.secretName" -}}
+{{- default (printf "%s-sfu-control" (include "ochocast.fullname" .)) .Values.sfu.controlToken.existingSecret -}}
+{{- end -}}
+
+{{- define "ochocast.sfuControl.env" -}}
+{{- if ne .Values.sfu.mode "none" }}
+- name: SFU_CONTROL_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ochocast.sfuControl.secretName" . }}
+      key: token
+{{- end }}
+{{- end -}}
+
+{{/* Control plane URL for the backend: inside the cluster when the release runs it. */}}
+{{- define "ochocast.sfuInternalUrl" -}}
+{{- if has .Values.sfu.mode (list "scaleway" "kubernetes") -}}
+{{- printf "http://%s-sfu-controlplane:8090" (include "ochocast.fullname" .) -}}
+{{- else -}}
+{{- include "ochocast.sfuUrl" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Keycloak's database: its own on the bundled server, the one given in oidc.bundled.database, or
+     (external PostgreSQL without one) the application database's "keycloak" schema. */}}
+{{- define "ochocast.kc.dedicatedDb" -}}
+{{- if or (and (eq .Values.postgresql.mode "bundled") .Values.oidc.bundled.database.dedicated) .Values.oidc.bundled.database.host }}true{{ end -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbHost" -}}
+{{- default (include "ochocast.pg.host" .) .Values.oidc.bundled.database.host -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbPort" -}}
+{{- if .Values.oidc.bundled.database.host }}{{ .Values.oidc.bundled.database.port }}{{ else }}{{ include "ochocast.pg.port" . }}{{ end -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbName" -}}
+{{- if include "ochocast.kc.dedicatedDb" . }}{{ .Values.oidc.bundled.database.name }}{{ else }}{{ include "ochocast.pg.database" . }}{{ end -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbUser" -}}
+{{- if include "ochocast.kc.dedicatedDb" . }}{{ .Values.oidc.bundled.database.username }}{{ else }}{{ include "ochocast.pg.username" . }}{{ end -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbSecretName" -}}
+{{- if .Values.oidc.bundled.database.host -}}
+{{- .Values.oidc.bundled.database.existingSecret -}}
+{{- else -}}
+{{- include "ochocast.pg.secretName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "ochocast.kc.dbSecretKey" -}}
+{{- if .Values.oidc.bundled.database.host -}}
+{{- .Values.oidc.bundled.database.passwordKey -}}
+{{- else if include "ochocast.kc.dedicatedDb" . -}}
+keycloakPassword
+{{- else -}}
+{{- include "ochocast.pg.secretKey" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Redis URL for the backend's chat adapter. */}}
+{{- define "ochocast.redis.env" -}}
+{{- if eq .Values.redis.mode "bundled" }}
+- name: REDIS_URL
+  value: {{ printf "redis://%s-redis:6379" (include "ochocast.fullname" .) | quote }}
+{{- else if eq .Values.redis.mode "external" }}
+- name: REDIS_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.redis.external.existingSecret }}
+      key: url
+{{- end }}
 {{- end -}}

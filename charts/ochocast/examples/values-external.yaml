@@ -37,6 +37,8 @@ sfu:
   mode: external
   external:
     url: https://sfu.example.org
+  controlToken:
+    existingSecret: sfu-control       # key: token (the SFU_CONTROL_TOKEN of your control plane)
 
 backend:
   replicas: 1

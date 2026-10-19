@@ -66,9 +66,9 @@ variable "cni" {
 }
 
 variable "controlplane_count" {
-  description = "Control plane nodes. 1 is cheap; 3 survives a node loss."
+  description = "Control plane nodes: 3 survives a node loss (production). 1 only for a test cluster."
   type        = number
-  default     = 1
+  default     = 3
 
   validation {
     condition     = contains([1, 3, 5], var.controlplane_count)
@@ -83,9 +83,9 @@ variable "controlplane_type" {
 }
 
 variable "worker_count" {
-  description = "Worker nodes."
+  description = "Worker nodes: 2 or more, so replicated components survive a node loss."
   type        = number
-  default     = 1
+  default     = 2
 }
 
 variable "worker_type" {

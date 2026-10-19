@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../compose"
 tmp=$(mktemp -d)
 cp env.example "$tmp/env"
 sed -i.bak "s|^OCHOCAST_SRC=.*|OCHOCAST_SRC=${OCHOCAST_SRC:-../../ochocast}|" "$tmp/env"
-for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY; do
+for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY SFU_CONTROL_TOKEN; do
   sed -i.bak "s|^$k=\$|$k=$(openssl rand -hex 24)|" "$tmp/env"
 done
 dc() { docker compose -p ochocast-test --env-file "$tmp/env" "$@"; }

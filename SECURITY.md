@@ -1,0 +1,24 @@
+# Security
+
+## Reporting a vulnerability
+
+Please do not open a public issue. Use GitHub's private vulnerability reporting
+(Security > Report a vulnerability) on this repository, or on
+[ochocast/ochocast](https://github.com/ochocast/ochocast) for the application itself. Say what is
+affected, how to reproduce it, and its impact. You get an answer within five working days.
+
+## Supported versions
+
+The latest chart release receives fixes. Images are rebuilt from the application commit in
+`charts/ochocast/Chart.yaml`; a fixable critical vulnerability in them fails the image workflow.
+
+## Verifying what you deploy
+
+```bash
+cosign verify ghcr.io/ochocast/ochocast-deploy/ochocast-backend:<appVersion> \
+  --certificate-identity-regexp 'https://github.com/ochocast/ochocast-deploy/.github/workflows/images.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The chart itself (`oci://ghcr.io/ochocast/charts/ochocast`) is signed the same way by
+`.github/workflows/release.yml`.

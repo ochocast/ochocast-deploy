@@ -9,7 +9,8 @@ talos_version      = "v1.11.5"
 kubernetes_version = "1.34.0"
 cni                = "flannel"
 
-controlplane_count = 1
+# Production: 3 control plane nodes and 2 workers survive a node loss. 1 and 1 for a test cluster.
+controlplane_count = 3
 controlplane_type  = "DEV1-M"
-worker_count       = 1
+worker_count       = 2
 worker_type        = "DEV1-M"

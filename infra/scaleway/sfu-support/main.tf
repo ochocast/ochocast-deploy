@@ -5,6 +5,9 @@
 
 terraform {
   required_version = ">= 1.6"
+  # State in a Scaleway bucket: tofu init -backend-config=../backend.hcl -backend-config="key=<module>.tfstate"
+  # (see ../backend.hcl.example).
+  backend "s3" {}
   required_providers {
     scaleway = {
       source  = "scaleway/scaleway"

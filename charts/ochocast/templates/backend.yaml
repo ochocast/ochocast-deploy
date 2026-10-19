@@ -6,7 +6,13 @@ metadata:
     {{- include "ochocast.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
+  {{- if not .Values.backend.autoscaling.enabled }}
   replicas: {{ .Values.backend.replicas }}
+  {{- end }}
+  # A new pod serves before an old one stops: no gap during upgrades.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
   selector:
     matchLabels:
       {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
@@ -14,35 +20,35 @@ spec:
     metadata:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 8 }}
+      annotations:
+        checksum/scripts: {{ printf "%s%s" (.Files.Get "files/db-bootstrap.sh") (.Files.Get "files/db-migrate.js") | sha256sum }}
     spec:
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      # Empty database: build the schema the migration history cannot replay (files/db-bootstrap.sh).
+      # Migrations run here, once per rollout, under a database lock (files/db-migrate.js). On an empty
+      # database it first builds the schema the migration history cannot replay (files/db-bootstrap.sh).
       initContainers:
-        - name: db-bootstrap
+        - name: db-migrate
           image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["sh", "/scripts/db-bootstrap.sh"]
+          command: ["node", "/scripts/db-migrate.js"]
           env:
             {{- include "ochocast.pg.env" . | nindent 12 }}
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml .Values.backend.resources | nindent 12 }}
           volumeMounts:
-            - name: db-bootstrap
-              mountPath: /scripts
-      volumes:
-        - name: db-bootstrap
-          configMap:
-            name: {{ include "ochocast.fullname" . }}-db-bootstrap
-        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+            - { name: db-scripts, mountPath: /scripts }
+            - { name: tmp, mountPath: /tmp }
       containers:
         - name: backend
           image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The image's default command migrates first; db-migrate already did, under a lock.
+          command: ["node", "dist/main.js"]
           ports:
             - name: http
               containerPort: {{ .Values.backend.port }}
@@ -53,6 +59,8 @@ spec:
               value: production
             - name: PUBLIC_API_URL
               value: {{ printf "%s/api" (include "ochocast.publicUrl" .) | quote }}
+            - name: CORS_ALLOWED_ORIGINS
+              value: {{ prepend .Values.backend.corsAllowedOrigins (include "ochocast.publicUrl" .) | uniq | join "," | quote }}
             {{- include "ochocast.pg.env" . | nindent 12 }}
             - name: AUTH_SERVER_URL
               value: {{ include "ochocast.oidcServerUrl" . | quote }}
@@ -72,10 +80,11 @@ spec:
               value: {{ .Values.objectStorage.buckets.profilePicture | quote }}
             - name: STOCK_BRANDING_BUCKET
               value: {{ .Values.objectStorage.buckets.branding | quote }}
-            {{- with (include "ochocast.sfuUrl" .) }}
+            {{- with (include "ochocast.sfuInternalUrl" .) }}
             - name: CONTROL_PLANE_URL
               value: {{ . | quote }}
             {{- end }}
+            {{- include "ochocast.sfuControl.env" . | nindent 12 }}
             {{- if .Values.recorder.enabled }}
             - name: RECORDING_VM_URL
               value: {{ printf "http://%s-recorder:8080" (include "ochocast.fullname" .) | quote }}
@@ -85,40 +94,43 @@ spec:
             {{- end }}
             - name: UPLOAD_CHECKSUM_MODE
               value: {{ .Values.objectStorage.partChecksum | quote }}
+            {{- include "ochocast.redis.env" . | nindent 12 }}
             {{- include "ochocast.trustedCA.env" . | nindent 12 }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          # No HTTP health endpoint in the backend yet: check the port. The container runs the
-          # database migrations before listening, so the startup probe allows a few minutes.
+          # /api/health answers once the API serves requests and its database answers.
           startupProbe:
-            tcpSocket: { port: http }
+            httpGet: { path: /api/health, port: http }
             periodSeconds: 5
             failureThreshold: 60
           readinessProbe:
-            tcpSocket: { port: http }
+            httpGet: { path: /api/health, port: http }
             periodSeconds: 10
+            failureThreshold: 3
+          # Keeps serving while the ingress controller drops this pod from its endpoints, then stops.
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "10"] }
           livenessProbe:
+            # Port only: a database outage must not restart every backend pod.
             tcpSocket: { port: http }
             periodSeconds: 20
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true) | nindent 10 }}
           resources:
             {{- toYaml .Values.backend.resources | nindent 12 }}
-          {{- with (include "ochocast.trustedCA.mount" .) }}
           volumeMounts:
-            {{- . | nindent 12 }}
-          {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+            - { name: tmp, mountPath: /tmp }
+            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
+      volumes:
+        - name: db-scripts
+          configMap:
+            name: {{ include "ochocast.fullname" . }}-db-scripts
+        - name: tmp
+          emptyDir: {}
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+      {{- include "ochocast.spread" (dict "root" . "component" "backend") | nindent 6 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service
@@ -138,10 +150,34 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "ochocast.fullname" . }}-db-bootstrap
+  name: {{ include "ochocast.fullname" . }}-db-scripts
   labels:
     {{- include "ochocast.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 data:
   db-bootstrap.sh: |
     {{- .Files.Get "files/db-bootstrap.sh" | nindent 4 }}
+  db-migrate.js: |
+    {{- .Files.Get "files/db-migrate.js" | nindent 4 }}
+{{- if .Values.backend.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "ochocast.fullname" . }}-backend
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "ochocast.fullname" . }}-backend
+  minReplicas: {{ .Values.backend.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.backend.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ .Values.backend.autoscaling.targetCPUUtilization }} }
+{{- end }}

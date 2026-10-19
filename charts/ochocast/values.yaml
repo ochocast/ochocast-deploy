@@ -36,10 +36,19 @@ backend:
   image:
     repository: ochocast-backend
     tag: ""
-  # -- 0 or 1. Every replica runs the database migrations at startup (no lock), and the chat has no
-  # socket.io adapter to share rooms between replicas (docs/known-issues.md).
+  # -- Above 1 needs redis.mode (the chat shares its rooms through Redis). Migrations run once per
+  # rollout, under a database lock, in the "db-migrate" init container.
   replicas: 1
+  # -- Adds and removes backend pods on CPU (needs metrics-server and redis.mode). Replaces "replicas".
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilization: 70
   port: 8080
+  # -- Browser origins allowed by the API and the chat besides the site itself (CORS_ALLOWED_ORIGINS).
+  # The site's own URL is always allowed.
+  corsAllowedOrigins: []
   # -- A live recorder you run elsewhere (RECORDING_VM_URL). Ignored when recorder.enabled is true.
   recordingUrl: ""
   # -- Extra environment variables, standard Kubernetes "env" syntax.
@@ -61,11 +70,17 @@ postgresql:
     existingSecret: ""
     passwordKey: password
   bundled:
-    image: postgres:15.17-alpine
+    # -- The server's superuser (backups, maintenance); the application connects as "username", a plain
+    # user. Releases installed with chart 0.2 or older created the server with the application user as
+    # its only (super)user: set this to that username ("ochocast") for them (docs/upgrading.md).
+    superuser: postgres
+    image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
     database: ochocast
     username: ochocast
-    # -- Secret holding the password under the key "password". Leave empty to let the chart generate one.
-    # With Argo CD or any "helm template" workflow, set it: the generated value changes on every render.
+    # -- Secret with "password" (the application user, not a superuser), "postgresPassword" (the
+    # "postgres" superuser, used by backups) and "keycloakPassword" (the bundled Keycloak's own user and
+    # database). Leave empty to let the chart generate it. With Argo CD or any "helm template" workflow,
+    # set it: the generated values change on every render.
     existingSecret: ""
     persistence:
       size: 8Gi
@@ -73,6 +88,32 @@ postgresql:
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits: { cpu: 1000m, memory: 1Gi }
+    # -- Dumps every database (application and Keycloak) on a schedule into the S3 bucket
+    # objectStorage.buckets.backups, with the release's S3 credentials, and deletes dumps older than
+    # retentionDays. Restore: docs/operations.md, "Backups". With postgresql.mode=external, use your
+    # database service's backups instead.
+    backup:
+      enabled: true
+      schedule: "17 3 * * *"
+      retentionDays: 14
+      image: rclone/rclone:1.68.2@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+        limits: { cpu: 500m, memory: 512Mi }
+
+# -- Redis (or Valkey) shared by the backend replicas for the chat. Needed for backend.replicas above 1.
+redis:
+  # -- none: one backend replica. bundled: a single Valkey pod in the release (no persistence: it only
+  # relays chat messages). external: your own Redis.
+  mode: none
+  external:
+    # -- Secret holding the connection URL (redis://[:password@]host:6379) under "url".
+    existingSecret: ""
+  bundled:
+    image: valkey/valkey:8.1.4-alpine@sha256:e706d1213aaba6896c162bb6a3a9e1894e1a435f28f8f856d14fab2e10aa098b
+    resources:
+      requests: { cpu: 25m, memory: 32Mi }
+      limits: { cpu: 500m, memory: 256Mi }
 
 objectStorage:
   # -- REQUIRED. S3-compatible endpoint (path-style). Examples: https://s3.fr-par.scw.cloud, https://s3.eu-west-3.amazonaws.com, http://minio.storage:9000
@@ -88,6 +129,9 @@ objectStorage:
     miniature: ochocast-miniature
     profilePicture: ochocast-profile-picture
     branding: ochocast-branding
+    # -- Database dumps of the bundled PostgreSQL (postgresql.bundled.backup). Use a bucket only
+    # operators can read; rclone creates it when it is missing.
+    backups: ochocast-backups
 
 oidc:
   # -- "bundled" runs Keycloak in the release, served on <host>/auth with the ochocast realm imported
@@ -112,8 +156,35 @@ oidc:
     # -- Secret with "adminPassword" (user "admin") and "recorderPassword" (user "recorder"). Leave empty to
     # let the chart generate it; set it with Argo CD or any "helm template" workflow.
     existingSecret: ""
-    # Keycloak keeps its data in the schema "keycloak" of the application database (same server and user):
-    # one backup covers both, and no second database is needed.
+    # -- Keycloak pods. Above 1 they form a cluster (sessions shared, discovery through the database).
+    replicas: 1
+    # -- Anyone can create an account on the sign-in page. Off by default: create users in the admin
+    # console, invite them, or connect your company's identity provider (realm "Identity providers").
+    # Read on Keycloak's first start only; later, change it in the admin console.
+    registrationAllowed: false
+    # -- Outgoing e-mail (password reset, e-mail address check). Read on the first start only.
+    smtp:
+      host: ""
+      port: 587
+      from: ""
+      starttls: true
+      # -- Secret with "user" and "password" for SMTP authentication. Empty: no authentication.
+      existingSecret: ""
+    # -- Where Keycloak keeps its data. Empty with postgresql.mode=bundled: its own database "keycloak"
+    # and user on the bundled server. With postgresql.mode=external, give a database and a user
+    # dedicated to Keycloak; left empty, it falls back to the schema "keycloak" of the application
+    # database with the application's user (a compromised Keycloak could then read application data).
+    database:
+      # -- With postgresql.mode=bundled: true gives Keycloak its own database and user. Releases installed
+      # with chart 0.2 or older keep Keycloak in the application database: set false for them.
+      dedicated: true
+      host: ""
+      port: 5432
+      name: keycloak
+      username: keycloak
+      # -- Secret holding the password under passwordKey.
+      existingSecret: ""
+      passwordKey: password
     resources:
       requests: { cpu: 250m, memory: 512Mi }
       limits: { cpu: 1000m, memory: 1Gi }
@@ -144,6 +215,13 @@ sfu:
   # workers on CPU, and the control plane spreads new lives and viewers over them. For any cluster with
   # reachable node IPs (on-premises, bare metal): workers use the node's network for WebRTC media.
   mode: none
+  # -- Shared by the control plane, the workers, the backend and the recorder (SFU_CONTROL_TOKEN): the
+  # control plane's internal API (worker registration, room creation, room keys, recorder discovery,
+  # metrics) and every worker require it. Secret with the token under "token"; empty = generated
+  # (set it with Argo CD or any "helm template" workflow). sfu.mode=external: give the token your
+  # control plane uses.
+  controlToken:
+    existingSecret: ""
   external:
     # -- Control plane URL, e.g. https://sfu.example.org
     url: ""
@@ -210,8 +288,11 @@ sfu:
       maxReplicas: 4
       # -- Average CPU of the workers, in percent of workerResources.requests.cpu, above which one is added.
       targetCPUUtilization: 60
-      # -- Removing a worker ends the lives it carries: wait this long below the target before removing one.
+      # -- Wait this long below the target before removing a worker.
       scaleDownStabilizationSeconds: 600
+    # -- A worker being removed (scale-down, upgrade, node drain) stops taking new lives and waits up to
+    # this long for its current lives to end before it stops.
+    drainTimeoutSeconds: 7200
     persistence:
       # -- Keeps room/worker state across restarts. Needs a StorageClass.
       enabled: true
@@ -232,7 +313,9 @@ trustedCA:
 
 ingress:
   enabled: true
-  className: nginx
+  # -- IngressClass. Empty: the cluster's default class. (ingress-nginx is retired upstream: prefer
+  # Traefik, HAProxy, Contour, or a Gateway API implementation.)
+  className: ""
   # -- Port browsers reach the ingress controller on, when it is not 443 (80 without TLS). Written in every
   # public URL (site, Keycloak, SFU). Empty = the standard port.
   publicPort: ""
@@ -258,8 +341,29 @@ networkPolicy:
   # hostNetwork (like infra/scaleway/platform) is seen as node traffic and gets blocked.
   ingressControllerNamespace: ingress-nginx
 
-# -- Not applied to the bundled PostgreSQL: its image starts as root and drops privileges itself.
+# -- Pod and container hardening: non-root users, no privilege escalation, all Linux capabilities
+# dropped (the frontend's nginx keeps the four it needs), RuntimeDefault seccomp, read-only root
+# filesystems where the image allows it. Turn off only for platforms that assign user IDs themselves.
+securityContext:
+  enabled: true
+
+# -- Extra pod-level securityContext merged into every pod (fsGroup, supplementalGroups...).
 podSecurityContext: {}
+
+# -- Spreads the replicas of each component over nodes (soft: never blocks scheduling).
+topologySpread: true
+
+# -- Prometheus Operator objects (needs its CRDs, e.g. kube-prometheus-stack).
+metrics:
+  serviceMonitor:
+    # -- Scrapes Keycloak and the SFU control plane.
+    enabled: false
+    # -- Labels your Prometheus selects ServiceMonitors and PrometheusRules by, e.g. {release: kube-prometheus-stack}.
+    labels: {}
+    interval: 30s
+  prometheusRule:
+    # -- Alerts: component down, backups failing or late, volumes filling up, SFU workers at the maximum.
+    enabled: false
 nodeSelector: {}
 tolerations: []
 affinity: {}

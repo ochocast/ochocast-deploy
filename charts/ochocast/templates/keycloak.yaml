@@ -30,10 +30,16 @@ metadata:
     {{- include "ochocast.labels" . | nindent 4 }}
     app.kubernetes.io/component: keycloak
 spec:
-  # One Keycloak updates its database schema on start: never two at once.
-  replicas: 1
+  # Several pods form one cluster (sessions shared, members found through the database). Schema
+  # updates at start are serialised by Keycloak's own database lock.
+  replicas: {{ $kc.replicas }}
   strategy:
+    {{- if gt (int $kc.replicas) 1 }}
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+    {{- else }}
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "ochocast.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
@@ -42,26 +48,34 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
     spec:
-      automountServiceAccountToken: false
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
       initContainers:
-        # Keycloak lives in its own schema of the application database.
-        - name: create-schema
+        # Waits for the database; without a dedicated database, Keycloak lives in its own schema of
+        # the application database.
+        - name: wait-for-database
           image: {{ .Values.postgresql.bundled.image | quote }}
-          command: ["sh", "-c", "until pg_isready -q; do sleep 2; done; psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS keycloak'"]
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -q; do sleep 2; done
+              {{- if not (include "ochocast.kc.dedicatedDb" .) }}
+              psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS keycloak'
+              {{- end }}
           env:
-            - { name: PGHOST, value: {{ include "ochocast.pg.host" . | quote }} }
-            - { name: PGPORT, value: {{ include "ochocast.pg.port" . | quote }} }
-            - { name: PGDATABASE, value: {{ include "ochocast.pg.database" . | quote }} }
-            - { name: PGUSER, value: {{ include "ochocast.pg.username" . | quote }} }
+            - { name: PGHOST, value: {{ include "ochocast.kc.dbHost" . | quote }} }
+            - { name: PGPORT, value: {{ include "ochocast.kc.dbPort" . | quote }} }
+            - { name: PGDATABASE, value: {{ include "ochocast.kc.dbName" . | quote }} }
+            - { name: PGUSER, value: {{ include "ochocast.kc.dbUser" . | quote }} }
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "ochocast.pg.secretName" . }}
-                  key: {{ include "ochocast.pg.secretKey" . }}
+                  name: {{ include "ochocast.kc.dbSecretName" . }}
+                  key: {{ include "ochocast.kc.dbSecretKey" . }}
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 70 "readOnly" true) | nindent 10 }}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
       containers:
         - name: keycloak
           image: {{ $kc.image | quote }}
@@ -72,14 +86,19 @@ spec:
           env:
             - { name: KC_DB, value: postgres }
             - name: KC_DB_URL
-              value: {{ printf "jdbc:postgresql://%s:%s/%s" (include "ochocast.pg.host" .) (include "ochocast.pg.port" .) (include "ochocast.pg.database" .) | quote }}
+              value: {{ printf "jdbc:postgresql://%s:%s/%s" (include "ochocast.kc.dbHost" .) (include "ochocast.kc.dbPort" .) (include "ochocast.kc.dbName" .) | quote }}
+            {{- if not (include "ochocast.kc.dedicatedDb" .) }}
             - { name: KC_DB_SCHEMA, value: keycloak }
-            - { name: KC_DB_USERNAME, value: {{ include "ochocast.pg.username" . | quote }} }
+            {{- end }}
+            - { name: KC_DB_USERNAME, value: {{ include "ochocast.kc.dbUser" . | quote }} }
             - name: KC_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "ochocast.pg.secretName" . }}
-                  key: {{ include "ochocast.pg.secretKey" . }}
+                  name: {{ include "ochocast.kc.dbSecretName" . }}
+                  key: {{ include "ochocast.kc.dbSecretKey" . }}
+            # Pods find each other through the database (JDBC_PING) and share sessions.
+            - { name: KC_CACHE, value: ispn }
+            - { name: KC_METRICS_ENABLED, value: "true" }
             - { name: KC_HTTP_ENABLED, value: "true" }
             - { name: KC_HTTP_RELATIVE_PATH, value: /auth }
             - { name: KC_PROXY_HEADERS, value: xforwarded }
@@ -100,6 +119,21 @@ spec:
             - name: KC_RECORDER_PASSWORD
               valueFrom:
                 secretKeyRef: { name: {{ include "ochocast.keycloak.secretName" . }}, key: recorderPassword }
+            - { name: KEYCLOAK_REGISTRATION_ALLOWED, value: {{ $kc.registrationAllowed | quote }} }
+            {{- with $kc.smtp }}
+            - { name: KEYCLOAK_EMAIL_ENABLED, value: {{ ternary "true" "false" (not (empty .host)) | quote }} }
+            - { name: KEYCLOAK_SMTP_HOST, value: {{ .host | quote }} }
+            - { name: KEYCLOAK_SMTP_PORT, value: {{ .port | quote }} }
+            - { name: KEYCLOAK_SMTP_FROM, value: {{ .from | quote }} }
+            - { name: KEYCLOAK_SMTP_STARTTLS, value: {{ .starttls | quote }} }
+            - { name: KEYCLOAK_SMTP_AUTH, value: {{ ternary "true" "false" (not (empty .existingSecret)) | quote }} }
+            {{- if .existingSecret }}
+            - name: KEYCLOAK_SMTP_USER
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: user } }
+            - name: KEYCLOAK_SMTP_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: password } }
+            {{- end }}
+            {{- end }}
           # The first start creates the schema and imports the realm: give it a few minutes.
           startupProbe:
             httpGet: { path: /auth/health/started, port: management }
@@ -111,6 +145,8 @@ spec:
           livenessProbe:
             httpGet: { path: /auth/health/live, port: management }
             periodSeconds: 20
+          # The image's "keycloak" user (uid 1000). It writes caches under /opt/keycloak/data.
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000) | nindent 10 }}
           resources:
             {{- toYaml $kc.resources | nindent 12 }}
           volumeMounts:
@@ -120,18 +156,8 @@ spec:
         - name: realm
           configMap:
             name: {{ $name }}-realm
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "ochocast.spread" (dict "root" . "component" "keycloak") | nindent 6 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service
@@ -147,4 +173,7 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    - name: management
+      port: 9000
+      targetPort: management
 {{- end }}

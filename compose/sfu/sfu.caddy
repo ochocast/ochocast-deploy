@@ -1,4 +1,20 @@
-# Streamers (WHIP) and viewers reach the SFU control plane on its own name.
+# Streamers (WHIP) and viewers reach the SFU control plane on its own name. What browsers and OBS
+# use is public. The internal API (room creation and keys, recorder discovery) is only routed for
+# requests carrying the control token header, and the control plane checks its value: the
+# backend of a Kubernetes install that uses this machine as its SFU (chart sfu.mode=external)
+# goes through here. On this machine, the workers, the backend and the recorder use the Compose
+# network.
 {$OCHOCAST_SCHEME}://sfu.{$OCHOCAST_HOST} {
-	reverse_proxy sfu-controlplane:8090
+	@public path /health /whip /whip/resource/* /viewer /stream-status /room/viewers
+	handle @public {
+		reverse_proxy sfu-controlplane:8090
+	}
+	@internal {
+		path /room/create /room/exists /room/status /recorder
+		header X-SFU-Control-Token *
+	}
+	handle @internal {
+		reverse_proxy sfu-controlplane:8090
+	}
+	respond 404
 }

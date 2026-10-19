@@ -1,0 +1,23 @@
+{{- /* Components running several replicas keep at least one serving during node drains and cluster
+       upgrades. Single-replica components get none: a budget would block every drain. */ -}}
+{{- $components := list
+  (dict "name" "frontend" "many" (or .Values.frontend.autoscaling.enabled (gt (int .Values.frontend.replicas) 1)))
+  (dict "name" "backend" "many" (or .Values.backend.autoscaling.enabled (gt (int .Values.backend.replicas) 1)))
+  (dict "name" "keycloak" "many" (and (eq .Values.oidc.mode "bundled") (gt (int .Values.oidc.bundled.replicas) 1))) -}}
+{{- range $components }}
+{{- if .many }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ochocast.fullname" $ }}-{{ .name }}
+  labels:
+    {{- include "ochocast.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ .name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" $ "component" .name) | nindent 6 }}
+{{- end }}
+{{- end }}

@@ -100,6 +100,8 @@ jobs:
           docker build -q -t ochocast-frontend:local ochocast-src/frontend
           docker build -q -t ochocast-backend:local ochocast-src/backend
           docker build -q -t ochocast-live-recorder:local ochocast-src/liveRecoder
+          docker build -q -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer
+          docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
       - run: LOCAL_IMAGES=1 tests/k3d.sh
 
   secrets:

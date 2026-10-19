@@ -7,7 +7,7 @@ About 30 minutes, most of it building the images.
 | Piece | Here | Reference (Scaleway) |
 |---|---|---|
 | Kubernetes | k3s, single node | Talos on Instances |
-| Ingress, TLS | Traefik (bundled with k3s) on the host network, port 8443, cert-manager with a private CA | ingress-nginx, Let's Encrypt |
+| Ingress, TLS | Traefik (bundled with k3s) on the host network, port 8443, cert-manager with a private CA | Traefik, Let's Encrypt |
 | PostgreSQL, Keycloak | bundled by the chart | managed database, bundled Keycloak |
 | S3 | SeaweedFS in the cluster | Object Storage |
 | SFU | `sfu.mode=kubernetes`: control plane and workers in the cluster, HorizontalPodAutoscaler on CPU | `sfu.mode=scaleway`: worker VMs on demand |
@@ -32,6 +32,12 @@ sudo infra/onprem/install-k3s.sh     # k3s, Traefik on 8443/8088 (host network),
 infra/onprem/deploy.sh               # as your user: images, CA, S3, chart
 infra/onprem/smoke.sh                # end-to-end check through the public URLs
 ```
+
+Self sign-up is off: create accounts in the Keycloak admin console (`helm status ochocast -n ochocast`
+prints how to reach it), or run the first `deploy.sh` with `OCHOCAST_SIGNUP=true` to let people
+register themselves. `smoke.sh` opens sign-up for its own test user and closes it again. An install
+made with chart 0.2 keeps its database layout when `deploy.sh` upgrades it
+([upgrading](../../docs/upgrading.md)).
 
 `deploy.sh` prints the site URL, `https://ochocast.<ip>.nip.io:8443`. [nip.io](https://nip.io)
 answers that name with `<ip>`; without Internet access, set `DOMAIN` and add the three names
@@ -59,7 +65,7 @@ URLs. Videos play as uploaded (no transcoding, see [known issues](../../docs/kno
 
 ## Stream from OBS
 
-1. On the site: register, create an event, add a track, open the track's settings.
+1. On the site: sign in, create an event, add a track, open the track's settings.
 2. In OBS 30 or later: Settings > Stream > Service **WHIP**, Server: the WHIP URL from the track
    settings (`https://sfu.<domain>:8443/whip?room_id=...&key=...`), Bearer Token empty.
 3. Settings > Output: x264 (or Apple VT H264), keyframe interval 1 s, profile baseline, no B-frames.
@@ -80,12 +86,13 @@ kubectl -n ochocast get hpa,pods -w
 
 On one machine, more workers spread the load over more cores but add no hardware. Join more k3s
 nodes (`curl -sfL https://get.k3s.io | K3S_URL=... K3S_TOKEN=... sh -`) and workers spread over
-them. The frontend has an autoscaler too. The backend stays at one replica (see
-[known issues](../../docs/known-issues.md)).
+them. The frontend has an autoscaler too; the backend can run several replicas with
+`redis.mode=bundled` ([production](../../docs/production.md)).
 
 Limits:
 
-- Removing a worker ends the lives it carries. The autoscaler waits 10 minutes below its target
+- A worker being removed stops taking new lives and waits up to two hours for its current ones to
+  end (`sfu.kubernetes.drainTimeoutSeconds`). The autoscaler waits 10 minutes below its target
   before removing one (`sfu.kubernetes.autoscaling.scaleDownStabilizationSeconds`).
 - CPU is the only signal. Viewer and live counts are reported to the control plane but not
   exposed to Kubernetes.

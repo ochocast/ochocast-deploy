@@ -29,13 +29,11 @@ spec:
       # the node's network, so its ICE candidates are an address they can reach.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      automountServiceAccountToken: false
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
+      # On SIGTERM a worker stops taking new lives and waits for its current ones to end (sfuServer drain.go).
+      terminationGracePeriodSeconds: {{ add $k.drainTimeoutSeconds 30 }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
@@ -74,6 +72,9 @@ spec:
               value: {{ printf "http://%s-sfu-controlplane.%s.svc:8090" (include "ochocast.fullname" .) .Release.Namespace | quote }}
             - name: ICE_RELAY_ONLY
               value: "false"
+            - name: DRAIN_TIMEOUT
+              value: {{ printf "%ds" (int $k.drainTimeoutSeconds) | quote }}
+            {{- include "ochocast.sfuControl.env" . | nindent 12 }}
             {{- with $k.stunServers }}
             - name: STUN_SERVERS
               value: {{ . | quote }}
@@ -87,20 +88,17 @@ spec:
               command: ["sh", "-c", "wget -q -O /dev/null http://127.0.0.1:$((SIGNALLING_PORT + ${POD_NAME##*-}))/health"]
             initialDelaySeconds: 15
             periodSeconds: 20
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
           resources:
             {{- toYaml $k.workerResources | nindent 12 }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- include "ochocast.spread" (dict "root" . "component" "sfu-worker") | nindent 6 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
 ---
 # Required by the StatefulSet; the control plane calls each worker at the URL it registered with.
 apiVersion: v1
@@ -141,4 +139,18 @@ spec:
     scaleDown:
       stabilizationWindowSeconds: {{ $a.scaleDownStabilizationSeconds }}
       policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+---
+# Node drains and cluster upgrades take workers one at a time (each one drains its lives first).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-worker") | nindent 6 }}
 {{- end }}
