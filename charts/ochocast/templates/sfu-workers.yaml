@@ -1,0 +1,144 @@
+{{- if eq .Values.sfu.mode "kubernetes" -}}
+{{- $k := .Values.sfu.kubernetes -}}
+{{- $name := printf "%s-sfu-worker" (include "ochocast.fullname" .) -}}
+{{- $a := $k.autoscaling -}}
+# SFU workers for sfu.mode=kubernetes. Each one registers with the control plane and sends
+# heartbeats with its load; the control plane gives new lives to the least loaded worker and moves
+# viewers to another one when a worker gets busy. The autoscaler below adds and removes workers.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-worker
+spec:
+  # The ordinal of each pod picks its ports: a StatefulSet keeps them stable and unique.
+  serviceName: {{ $name }}
+  podManagementPolicy: Parallel
+  # No "replicas": the HorizontalPodAutoscaler owns it.
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-worker") | nindent 8 }}
+    spec:
+      # WebRTC media goes straight between browsers or OBS and the worker over UDP: the worker uses
+      # the node's network, so its ICE candidates are an address they can reach.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: sfu
+          image: {{ include "ochocast.image" (dict "root" . "image" $k.workerImage) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Worker N (from the pod name <statefulset>-N) takes its own signalling port and UDP range.
+          command:
+            - sh
+            - -c
+            - |
+              n=${POD_NAME##*-}
+              export SERVER_PORT=$((SIGNALLING_PORT + n))
+              export ICE_UDP_PORT_MIN=$((UDP_BASE + n * UDP_PER_WORKER))
+              export ICE_UDP_PORT_MAX=$((ICE_UDP_PORT_MIN + UDP_PER_WORKER - 1))
+              export SERVER_URL=http://$HOST_IP:$SERVER_PORT
+              echo "worker $n: signalling $SERVER_URL, media ${PUBLIC_IP:-every node address} udp $ICE_UDP_PORT_MIN-$ICE_UDP_PORT_MAX"
+              exec ./whip-server
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: SFU_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: HOST_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            # Empty: no NAT mapping, each node address is offered as itself.
+            - name: PUBLIC_IP
+              value: {{ $k.publicIP | quote }}
+            - name: SIGNALLING_PORT
+              value: {{ $k.signallingPort | quote }}
+            - name: UDP_BASE
+              value: {{ $k.iceUdpPortMin | quote }}
+            - name: UDP_PER_WORKER
+              value: {{ $k.udpPortsPerWorker | quote }}
+            - name: CONTROL_PLANE_URL
+              value: {{ printf "http://%s-sfu-controlplane.%s.svc:8090" (include "ochocast.fullname" .) .Release.Namespace | quote }}
+            - name: ICE_RELAY_ONLY
+              value: "false"
+            {{- with $k.stunServers }}
+            - name: STUN_SERVERS
+              value: {{ . | quote }}
+            {{- end }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "wget -q -O /dev/null http://127.0.0.1:$((SIGNALLING_PORT + ${POD_NAME##*-}))/health"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "wget -q -O /dev/null http://127.0.0.1:$((SIGNALLING_PORT + ${POD_NAME##*-}))/health"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml $k.workerResources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# Required by the StatefulSet; the control plane calls each worker at the URL it registered with.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-worker
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-worker") | nindent 4 }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sfu-worker
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ $name }}
+  minReplicas: {{ $a.minReplicas }}
+  maxReplicas: {{ $a.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $a.targetCPUUtilization }} }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 1, periodSeconds: 30 }]
+    scaleDown:
+      stabilizationWindowSeconds: {{ $a.scaleDownStabilizationSeconds }}
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+{{- end }}

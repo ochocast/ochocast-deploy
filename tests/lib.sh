@@ -15,7 +15,7 @@ kc() {
 }
 
 # Registers a new user on the ochocast realm's login page (authorization code + PKCE, no browser)
-# and sets $token to its access token.
+# and sets $token to its access token. SMOKE_USER names it (default smoketest), for clusters that outlive a test.
 register_token() {
   local verifier challenge auth page reg form action pw loc code
   verifier=$(openssl rand -hex 32)
@@ -28,8 +28,8 @@ register_token() {
   action=$(grep -o 'action="[^"]*"' <<<"$form" | head -1 | sed 's/^action="//; s/"$//; s/&amp;/\&/g')
   pw=$(openssl rand -hex 16)
   kc -o /dev/null "$action" \
-    --data-urlencode username=smoketest --data-urlencode "password=$pw" \
-    --data-urlencode "password-confirm=$pw" --data-urlencode email=smoke@example.org \
+    --data-urlencode "username=${SMOKE_USER:-smoketest}" --data-urlencode "password=$pw" \
+    --data-urlencode "password-confirm=$pw" --data-urlencode "email=${SMOKE_USER:-smoke}@example.org" \
     --data-urlencode firstName=Smoke --data-urlencode lastName=Test
   loc=$(tr -d '\r' <"$tmp/h" | sed -n 's/^[Ll]ocation: //p')
   code=$(grep -o 'code=[^&]*' <<<"$loc" | head -1 | cut -d= -f2)

@@ -1,0 +1,36 @@
+# On-premises cluster (infra/onprem: single-node k3s, Traefik, a private CA, SeaweedFS in the cluster),
+# with live streaming whose SFU workers scale on CPU. infra/onprem/deploy.sh fills in the hostnames,
+# the public IP and the port; read it for the Secrets and the CA ConfigMap this file refers to.
+host: ochocast.192.0.2.10.nip.io
+
+image:
+  # Images built from the application and pushed to the cluster's local registry.
+  registry: localhost:5000/ochocast
+
+objectStorage:
+  endpoint: https://s3.ochocast.192.0.2.10.nip.io:8443
+  region: us-east-1
+  existingSecret: ochocast-s3
+  # SeaweedFS does not return part checksums.
+  partChecksum: etag
+
+frontend:
+  autoscaling:
+    enabled: true
+
+recorder:
+  enabled: true
+
+sfu:
+  mode: kubernetes
+  kubernetes:
+    host: sfu.ochocast.192.0.2.10.nip.io
+
+trustedCA:
+  configMap: ochocast-ca
+
+ingress:
+  className: traefik
+  publicPort: "8443"
+  tls:
+    clusterIssuer: ochocast-ca

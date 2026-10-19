@@ -93,6 +93,31 @@ spec:
         {{- range $urlPorts }}
         - { protocol: TCP, port: {{ . }} }
         {{- end }}
+{{- if eq .Values.sfu.mode "kubernetes" }}
+{{- $k := .Values.sfu.kubernetes }}
+---
+# SFU workers run on the node's network, so policies see them as node traffic: they register with
+# the control plane on 8090, and the control plane calls each one on its signalling port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-sfu-workers
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "sfu-controlplane") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8090 }
+  egress:
+    - ports:
+        - protocol: TCP
+          port: {{ $k.signallingPort }}
+          endPort: {{ add $k.signallingPort $k.autoscaling.maxReplicas -1 }}
+{{- end }}
 {{- if .Values.recorder.enabled }}
 ---
 # The recorder receives each live as a WebRTC viewer: UDP media from the SFU workers.

@@ -21,6 +21,13 @@ frontend:
     repository: ochocast-frontend
     tag: ""
   replicas: 1
+  # -- Adds and removes frontend pods on CPU (needs metrics-server). Replaces "replicas" when enabled.
+  # The backend cannot scale yet (docs/known-issues.md).
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilization: 70
   resources:
     requests: { cpu: 25m, memory: 32Mi }
     limits: { cpu: 250m, memory: 128Mi }
@@ -133,6 +140,9 @@ recorder:
 sfu:
   # -- none: no live streaming. external: an SFU control plane you run elsewhere (for example compose/sfu.yml on a VM).
   # scaleway: run the control plane here; it creates SFU worker VMs on demand through the Scaleway API.
+  # kubernetes: run the control plane and the SFU workers here; a HorizontalPodAutoscaler adds and removes
+  # workers on CPU, and the control plane spreads new lives and viewers over them. For any cluster with
+  # reachable node IPs (on-premises, bare metal): workers use the node's network for WebRTC media.
   mode: none
   external:
     # -- Control plane URL, e.g. https://sfu.example.org
@@ -172,10 +182,60 @@ sfu:
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { cpu: 250m, memory: 256Mi }
+  kubernetes:
+    # -- Hostname for the control plane ingress (streamers and viewers reach it). REQUIRED in kubernetes mode.
+    host: ""
+    image:
+      repository: sfu-controlplane
+      tag: ""
+    workerImage:
+      repository: sfu
+      tag: ""
+    # -- Only for nodes behind a 1:1 NAT with a single interface (cloud VMs): the public address written in
+    # every ICE candidate. Empty = each address of the node is offered as itself (LAN, VPN...), and
+    # browsers and OBS pick one they reach. Do not set it on a node with several interfaces: the worker
+    # listens on each one, and mapping them all to one address leaves candidates nobody answers.
+    publicIP: ""
+    # -- Workers run on the node's network, several per node: worker N (0, 1, ...) listens on
+    # signallingPort+N (the control plane calls it there) and sends media from the UDP ports
+    # iceUdpPortMin + N*udpPortsPerWorker to iceUdpPortMin + (N+1)*udpPortsPerWorker - 1.
+    # Open iceUdpPortMin to iceUdpPortMin + maxReplicas*udpPortsPerWorker - 1 (UDP) to streamers and viewers.
+    signallingPort: 8190
+    iceUdpPortMin: 50000
+    udpPortsPerWorker: 50
+    # -- Empty = the SFU's defaults (Google's public STUN servers).
+    stunServers: ""
+    autoscaling:
+      minReplicas: 1
+      maxReplicas: 4
+      # -- Average CPU of the workers, in percent of workerResources.requests.cpu, above which one is added.
+      targetCPUUtilization: 60
+      # -- Removing a worker ends the lives it carries: wait this long below the target before removing one.
+      scaleDownStabilizationSeconds: 600
+    persistence:
+      # -- Keeps room/worker state across restarts. Needs a StorageClass.
+      enabled: true
+      size: 1Gi
+      storageClassName: ""
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 250m, memory: 256Mi }
+    workerResources:
+      requests: { cpu: 200m, memory: 128Mi }
+      limits: { cpu: 2000m, memory: 1Gi }
+
+# -- A ConfigMap holding a CA certificate the backend and the recorder trust on top of the public CAs, for
+# public URLs signed by a private CA (infra/onprem). They call Keycloak, S3 and the SFU on those URLs.
+trustedCA:
+  configMap: ""
+  key: ca.crt
 
 ingress:
   enabled: true
   className: nginx
+  # -- Port browsers reach the ingress controller on, when it is not 443 (80 without TLS). Written in every
+  # public URL (site, Keycloak, SFU). Empty = the standard port.
+  publicPort: ""
   # -- Annotations for both ingresses. Videos go straight to S3, but finishing an upload sends its
   # thumbnail and subtitle (5 MB each at most) through /api: ingress-nginx refuses bodies over 1 MB
   # unless proxy-body-size is raised. Other controllers ignore it (Traefik has no limit by default).

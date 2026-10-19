@@ -34,20 +34,64 @@ app.kubernetes.io/component: {{ .component }}
 {{- if .Values.ingress.tls.enabled }}https{{ else }}http{{ end -}}
 {{- end -}}
 
-{{- define "ochocast.publicUrl" -}}
-{{- printf "%s://%s" (include "ochocast.scheme" .) .Values.host -}}
+{{- define "ochocast.publicPort" -}}
+{{- if .Values.ingress.publicPort }}{{ .Values.ingress.publicPort }}{{ else if .Values.ingress.tls.enabled }}443{{ else }}80{{ end -}}
 {{- end -}}
 
-{{- define "ochocast.publicPort" -}}
-{{- if .Values.ingress.tls.enabled }}443{{ else }}80{{ end -}}
+{{/* "scheme://<hostname>[:port]": the port only when it is not the scheme's standard one. */}}
+{{- define "ochocast.urlFor" -}}
+{{- $port := include "ochocast.publicPort" .root -}}
+{{- if has $port (list "80" "443") -}}
+{{- printf "%s://%s" (include "ochocast.scheme" .root) .host -}}
+{{- else -}}
+{{- printf "%s://%s:%s" (include "ochocast.scheme" .root) .host $port -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "ochocast.publicUrl" -}}
+{{- include "ochocast.urlFor" (dict "root" . "host" .Values.host) -}}
+{{- end -}}
+
+{{/* Hostname of the control plane ingress, for the modes that run the control plane in the release. */}}
+{{- define "ochocast.sfuHost" -}}
+{{- if eq .Values.sfu.mode "scaleway" }}{{ .Values.sfu.scaleway.host }}{{ else if eq .Values.sfu.mode "kubernetes" }}{{ .Values.sfu.kubernetes.host }}{{ end -}}
 {{- end -}}
 
 {{- define "ochocast.sfuUrl" -}}
 {{- if eq .Values.sfu.mode "external" -}}
 {{- .Values.sfu.external.url -}}
-{{- else if eq .Values.sfu.mode "scaleway" -}}
-{{- printf "%s://%s" (include "ochocast.scheme" .) .Values.sfu.scaleway.host -}}
+{{- else if has .Values.sfu.mode (list "scaleway" "kubernetes") -}}
+{{- include "ochocast.urlFor" (dict "root" . "host" (include "ochocast.sfuHost" .)) -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Private CA trusted by Node.js (backend) and Go (recorder) on top of the public ones. */}}
+{{- define "ochocast.trustedCA.env" -}}
+{{- if .Values.trustedCA.configMap }}
+- name: NODE_EXTRA_CA_CERTS
+  value: /etc/ochocast-ca/ca.crt
+# Go reads every file of these directories; the first one is the image's own bundle.
+- name: SSL_CERT_DIR
+  value: /etc/ssl/certs:/etc/ochocast-ca
+{{- end }}
+{{- end -}}
+
+{{- define "ochocast.trustedCA.mount" -}}
+{{- if .Values.trustedCA.configMap }}
+- name: trusted-ca
+  mountPath: /etc/ochocast-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "ochocast.trustedCA.volume" -}}
+{{- if .Values.trustedCA.configMap }}
+- name: trusted-ca
+  configMap:
+    name: {{ .Values.trustedCA.configMap }}
+    items:
+      - { key: {{ .Values.trustedCA.key }}, path: ca.crt }
+{{- end }}
 {{- end -}}
 
 {{/* Keycloak base URL and realm: the bundled one is served on <host>/auth with the ochocast realm. */}}

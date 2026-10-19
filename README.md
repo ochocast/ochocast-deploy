@@ -10,6 +10,7 @@ Three ways to use it:
 |---|---|---|
 | **Try it or run a small instance** on one machine | [`compose/`](compose/), steps below | 20 min |
 | **Run it on your own Kubernetes**: PostgreSQL and Keycloak included or yours, your S3 storage | [`charts/ochocast/`](charts/ochocast/) | 1 h |
+| **Run it on your own Linux machine**, live streaming that scales, no cloud | [`infra/onprem/`](infra/onprem/) | 30 min |
 | **Copy the reference setup** (Scaleway + Talos + Argo CD) as is | [`infra/scaleway/`](infra/scaleway/) | half a day |
 
 Each folder stands alone, so you can also take only one part, for example the Talos cluster
@@ -110,6 +111,24 @@ helm test ochocast -n ochocast
 
 The chart refuses to render with a clear message when something required is missing.
 
+## Quick start (on-premises, with autoscaling)
+
+One Linux machine you own becomes a k3s cluster running the whole platform. Live streaming scales
+from 1 to 4 SFU worker pods on CPU, videos upload to a SeaweedFS S3 in the cluster, and HTTPS comes
+from a private CA. No cloud account needed. Put `ochocast` next to this repository (as in "Try it on
+your computer"), then:
+
+```bash
+sudo infra/onprem/install-k3s.sh   # once, as root: k3s, Traefik on port 8443, local image registry
+infra/onprem/deploy.sh             # as your user: builds the images, installs CA, S3 and the chart
+infra/onprem/smoke.sh              # checks sign-up, upload, a WHIP live and the autoscalers
+infra/onprem/load.sh 4 60 300      # optional: 4 lives x 60 viewers, watch the SFU scale out
+```
+
+`deploy.sh` prints the site address (`https://ochocast.<ip>.nip.io:8443`) and how to trust the CA on
+the computers that open it. Streaming from OBS, how the autoscaling works, and what to do when
+something fails: [`infra/onprem/README.md`](infra/onprem/README.md).
+
 ## What has been tested
 
 On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with images built from source:
@@ -131,13 +150,20 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 - **A live, recorded, scripted:** `tests/live.sh` runs Compose with the live add-on, creates an event
   and a track, publishes a live over WHIP (ffmpeg), records it with the live recorder, and checks the
   recording comes back as a video ready to play (2026-10-16, `@88af2ed`). Wired into CI (`live-e2e`).
+- **On-premises, on 2026-10-19** (`infra/onprem/`, `@88af2ed`, native amd64 on Ubuntu 26.04, k3s
+  v1.33.4): `smoke.sh` 15/15 (sign-up, API, browser CORS on S3, a video uploaded in parts and played
+  back unchanged, a WHIP live over the public HTTPS URL, both autoscalers reading CPU); a real
+  Chromium uploading through the site's "Publish video" page; OBS on a Mac publishing over NetBird
+  (H264 and Opus received by a worker, a browser viewer on the live); `load.sh 4 60 300` scaling
+  the SFU from 1 to 4 workers in about 75 seconds with 240 viewers connected.
 - **CI** has not run yet: the repository is not on GitHub.
-- **Chart contract:** `tests/chart.sh` (40 checks) renders every example and checks that 17 broken
-  configurations are refused.
+- **Chart contract:** `tests/chart.sh` (55 checks) renders every example, checks the on-premises
+  mode (SFU workers, autoscalers, public port, private CA), and checks that 21 broken configurations
+  are refused.
 - **Live streaming, on 2026-10-12:** a WHIP publisher (ffmpeg) into the SFU, a browser viewer decoding
   the stream (640x360, ~30 fps, audio and video), with `SFU_PUBLIC_IP=127.0.0.1` on Docker Desktop.
 - **linux/amd64, on 2026-10-12:** `tests/compose.sh` passes with all images built and run as amd64
-  (emulated on Apple silicon, not yet on a native Linux host).
+  (emulated on Apple silicon). Native amd64 on Linux was run on 2026-10-19 (on-premises, above).
 - **Published images:** `.github/workflows/images.yml` passes actionlint; it has not run yet (the
   repository is not on GitHub yet). Until it has, build the images yourself (`docs/operations.md`).
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
@@ -150,7 +176,8 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 
 Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
 app's migration history cannot build an empty database (the template works around it), the
-on-demand SFU autoscaler only exists for Scaleway, and ingress-nginx is no longer maintained
+on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker pods elsewhere,
+`sfu.mode=kubernetes`), and ingress-nginx is no longer maintained
 upstream.
 
 ## Repository map
@@ -158,6 +185,7 @@ upstream.
 ```
 charts/ochocast/     Helm chart: frontend, backend, optional PostgreSQL, optional SFU control plane
 compose/             Docker Compose: the whole platform on one machine, TLS by Caddy
+infra/onprem/        One Linux machine: k3s, private CA, SeaweedFS, SFU workers autoscaled
 infra/scaleway/      Reference infrastructure: Talos cluster, managed DB + buckets, coturn,
                      platform install, Argo CD applications
 docs/                Architecture and building blocks, operations, known issues
