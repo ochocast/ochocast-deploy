@@ -26,7 +26,7 @@
 {{- fail "oidc.mode=bundled imports the clients ochocast and nest-back: keep oidc.frontendClientId and oidc.backendClientId at their defaults" -}}
 {{- end -}}
 {{- if and $v.recorder.enabled (eq $v.sfu.mode "none") -}}
-{{- fail "recorder.enabled needs live streaming: set sfu.mode to external or scaleway" -}}
+{{- fail "recorder.enabled needs live streaming: set sfu.mode to external, scaleway or kubernetes" -}}
 {{- end -}}
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
 {{- fail "sfu.mode=external needs sfu.external.url" -}}
@@ -35,6 +35,23 @@
 {{- $s := $v.sfu.scaleway -}}
 {{- if or (not $s.host) (not $s.credentialsSecret) (not $s.workerSecurityGroupId) (not $s.managedTag) -}}
 {{- fail "sfu.mode=scaleway needs sfu.scaleway.host, credentialsSecret, workerSecurityGroupId and managedTag" -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $v.sfu.mode "kubernetes" -}}
+{{- $k := $v.sfu.kubernetes -}}
+{{- if not $k.host -}}
+{{- fail "sfu.mode=kubernetes needs sfu.kubernetes.host" -}}
+{{- end -}}
+{{- if gt (int $k.autoscaling.minReplicas) (int $k.autoscaling.maxReplicas) -}}
+{{- fail "sfu.kubernetes.autoscaling.minReplicas is above maxReplicas" -}}
+{{- end -}}
+{{- if gt (add $k.iceUdpPortMin (mul $k.autoscaling.maxReplicas $k.udpPortsPerWorker)) 65536 -}}
+{{- fail "sfu.kubernetes: iceUdpPortMin + maxReplicas * udpPortsPerWorker goes past port 65535" -}}
+{{- end -}}
+{{- end -}}
+{{- if $v.frontend.autoscaling.enabled -}}
+{{- if gt (int $v.frontend.autoscaling.minReplicas) (int $v.frontend.autoscaling.maxReplicas) -}}
+{{- fail "frontend.autoscaling.minReplicas is above maxReplicas" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

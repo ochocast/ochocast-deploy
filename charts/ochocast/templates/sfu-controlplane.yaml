@@ -1,5 +1,6 @@
-{{- if eq .Values.sfu.mode "scaleway" -}}
-{{- $s := .Values.sfu.scaleway -}}
+{{- if has .Values.sfu.mode (list "scaleway" "kubernetes") -}}
+{{- $scw := eq .Values.sfu.mode "scaleway" -}}
+{{- $s := ternary .Values.sfu.scaleway .Values.sfu.kubernetes $scw -}}
 {{- $name := printf "%s-sfu-controlplane" (include "ochocast.fullname" .) -}}
 {{- if $s.persistence.enabled }}
 apiVersion: v1
@@ -43,7 +44,7 @@ spec:
         prometheus.io/path: /metrics
         prometheus.io/port: "8090"
     spec:
-      # Talks to the Scaleway API only; no Kubernetes credentials needed.
+      # Talks to the Scaleway API (scaleway mode) or only to the workers; no Kubernetes credentials needed.
       automountServiceAccountToken: false
       {{- with .Values.podSecurityContext }}
       securityContext:
@@ -60,9 +61,11 @@ spec:
           ports:
             - name: http
               containerPort: 8090
+          {{- if $scw }}
           envFrom:
             - secretRef:
                 name: {{ $s.credentialsSecret }}
+          {{- end }}
           env:
             - name: CONTROL_PLANE_PORT
               value: "8090"
@@ -70,6 +73,7 @@ spec:
               value: /var/lib/controlplane/rooms.json
             - name: SFU_CONTROL_PLANE_URL
               value: {{ include "ochocast.sfuUrl" . | quote }}
+            {{- if $scw }}
             - name: SFU_MAX_WORKERS
               value: {{ $s.maxWorkers | quote }}
             - name: SFU_MANAGED_TAG
@@ -100,6 +104,7 @@ spec:
             {{- end }}
             - name: STUN_SERVERS
               value: {{ $s.stunServers | quote }}
+            {{- end }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10

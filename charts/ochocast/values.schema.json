@@ -20,7 +20,18 @@
     },
     "frontend": {
       "type": "object",
-      "properties": { "replicas": { "type": "integer", "minimum": 0 } }
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0 },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minReplicas": { "type": "integer", "minimum": 1 },
+            "maxReplicas": { "type": "integer", "minimum": 1 },
+            "targetCPUUtilization": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        }
+      }
     },
     "backend": {
       "type": "object",
@@ -82,7 +93,7 @@
       "type": "object",
       "required": ["mode"],
       "properties": {
-        "mode": { "enum": ["none", "external", "scaleway"] },
+        "mode": { "enum": ["none", "external", "scaleway", "kubernetes"] },
         "external": {
           "type": "object",
           "properties": { "url": { "$ref": "#/definitions/url" } }
@@ -94,8 +105,31 @@
             "maxWorkers": { "type": "integer", "minimum": 1 },
             "iceRelayOnly": { "type": "boolean" }
           }
+        },
+        "kubernetes": {
+          "type": "object",
+          "properties": {
+            "host": { "$ref": "#/definitions/hostname" },
+            "publicIP": { "type": "string", "pattern": "^[0-9a-fA-F.:]*$" },
+            "signallingPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "iceUdpPortMin": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "udpPortsPerWorker": { "type": "integer", "minimum": 2 },
+            "autoscaling": {
+              "type": "object",
+              "properties": {
+                "minReplicas": { "type": "integer", "minimum": 1 },
+                "maxReplicas": { "type": "integer", "minimum": 1 },
+                "targetCPUUtilization": { "type": "integer", "minimum": 1, "maximum": 100 },
+                "scaleDownStabilizationSeconds": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
         }
       }
+    },
+    "trustedCA": {
+      "type": "object",
+      "properties": { "configMap": { "type": "string" }, "key": { "type": "string" } }
     },
     "ingress": {
       "type": "object",
@@ -103,6 +137,7 @@
         "enabled": { "type": "boolean" },
         "className": { "type": "string" },
         "annotations": { "type": "object" },
+        "publicPort": { "type": ["string", "integer"], "pattern": "^[0-9]*$" },
         "tls": {
           "type": "object",
           "properties": {

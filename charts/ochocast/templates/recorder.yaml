@@ -75,6 +75,7 @@ spec:
                 secretKeyRef:
                   name: {{ ternary (include "ochocast.keycloak.secretName" .) $r.existingSecret (eq .Values.oidc.mode "bundled") }}
                   key: recorderPassword
+            {{- include "ochocast.trustedCA.env" . | nindent 12 }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
@@ -86,6 +87,7 @@ spec:
           volumeMounts:
             - name: recordings
               mountPath: /var/recordings
+            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
       volumes:
         - name: recordings
           {{- if $r.persistence.enabled }}
@@ -94,6 +96,7 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

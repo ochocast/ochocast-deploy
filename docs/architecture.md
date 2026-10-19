@@ -69,7 +69,7 @@ What you must provide if you bring your own instead of using the template's.
 | PostgreSQL | Managed Database | RDS | Cloud SQL | Azure Database for PostgreSQL | Public Cloud Databases | chart `bundled` mode, CloudNativePG |
 | S3 | Object Storage | S3 | Cloud Storage (HMAC keys) | none native: run SeaweedFS or Garage | Object Storage | SeaweedFS, Garage, Ceph RGW |
 | Keycloak | VM or pod | pod or EC2 | pod | pod | pod | Keycloak operator, Compose file here |
-| SFU autoscaling | control plane provider (built in) | not available yet | not available yet | not available yet | not available yet | not available yet: run workers yourself (`sfu.mode=external`) |
+| SFU autoscaling | worker VMs on demand (`sfu.mode=scaleway`) | worker pods, HPA on CPU (`sfu.mode=kubernetes`, nodes with public IPs) | same | same | same | worker pods, HPA on CPU (`sfu.mode=kubernetes`, [`infra/onprem/`](../infra/onprem/)) |
 | DNS | Domains and DNS | Route 53 | Cloud DNS | Azure DNS | OVHcloud DNS | any |
 | Registry | Container Registry | ECR | Artifact Registry | ACR | Managed Private Registry | Harbor, ghcr.io |
 

@@ -38,6 +38,7 @@ spec:
         - name: db-bootstrap
           configMap:
             name: {{ include "ochocast.fullname" . }}-db-bootstrap
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
       containers:
         - name: backend
           image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
@@ -84,6 +85,7 @@ spec:
             {{- end }}
             - name: UPLOAD_CHECKSUM_MODE
               value: {{ .Values.objectStorage.partChecksum | quote }}
+            {{- include "ochocast.trustedCA.env" . | nindent 12 }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -101,6 +103,10 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.backend.resources | nindent 12 }}
+          {{- with (include "ochocast.trustedCA.mount" .) }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

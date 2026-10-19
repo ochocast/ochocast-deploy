@@ -7,7 +7,9 @@ metadata:
     {{- include "ochocast.labels" . | nindent 4 }}
     app.kubernetes.io/component: frontend
 spec:
+  {{- if not .Values.frontend.autoscaling.enabled }}
   replicas: {{ .Values.frontend.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "ochocast.selectorLabels" (dict "root" . "component" "frontend") | nindent 6 }}
@@ -33,8 +35,9 @@ spec:
               containerPort: 80
           # Read at container start by frontend/env.sh into window._env_, so one image fits every deployment.
           env:
+            # The frontend joins these two itself: the URL without its port, then the port.
             - name: REACT_APP_API_URL
-              value: {{ include "ochocast.publicUrl" . | quote }}
+              value: {{ printf "%s://%s" (include "ochocast.scheme" .) .Values.host | quote }}
             - name: REACT_APP_API_PORT
               value: {{ include "ochocast.publicPort" . | quote }}
             - name: REACT_APP_AUTHORIZATION_ENDPOINT
