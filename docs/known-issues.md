@@ -1,6 +1,6 @@
 # Known issues
 
-What still limits this template, as of chart 0.3 and `ochocast/ochocast@8ad1c07` (2026-10-20).
+What still limits this template, as of chart 0.3 and `ochocast/ochocast@65eddd5` (2026-10-20).
 Items marked **app** need a change in the application repository. Fixed in 0.3: the SFU's open
 internal API, the single backend replica, the missing health endpoint, hard-coded CORS origins,
 lives cut by scale-down, a chat that trusted whatever identity its messages claimed, root

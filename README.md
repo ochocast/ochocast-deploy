@@ -161,7 +161,7 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   Chromium uploading through the site's "Publish video" page; OBS on a Mac publishing over NetBird
   (H264 and Opus received by a worker, a browser viewer on the live); `load.sh 4 60 300` scaling
   the SFU from 1 to 4 workers in about 75 seconds with 240 viewers connected.
-- **Production hardening (0.3), on 2026-10-20** (`tests/k3d.sh` against `@8ad1c07`, images built
+- **Production hardening (0.3), on 2026-10-20** (`tests/k3d.sh` against `@65eddd5`, images built
   from source): two backend replicas sharing the chat through Redis, a two-pod Keycloak cluster,
   the SFU control plane and a worker in the cluster, every pod non-root with all capabilities
   dropped. The SFU's internal API is not routed from the Internet and refuses calls without the

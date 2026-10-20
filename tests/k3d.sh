@@ -213,7 +213,9 @@ helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --time
   && ok "helm upgrade and backend restart" || bad "upgrade or restart"
 [ "$(secret $rel-postgresql password)" = "$pw" ] && ok "generated database password kept" || bad "database password changed"
 newest=$(k get pod -l app.kubernetes.io/instance=$rel,app.kubernetes.io/component=backend --sort-by=.metadata.creationTimestamp -o name | tail -1)
-k logs "$newest" -c db-migrate | grep -q "already initialised" && ok "bootstrap skipped on a used database" || bad "bootstrap ran again"
+migrate_log=$(k logs "$newest" -c db-migrate 2>&1)
+grep -q "already initialised" <<<"$migrate_log" && ok "bootstrap skipped on a used database" \
+  || bad "bootstrap ran again ($newest): $(tail -5 <<<"$migrate_log" | tr '\n' ' ')"
 # Access tokens last 5 minutes: the upgrade takes longer. The session survives it (Keycloak cluster).
 renew_token
 [ -n "$token" ] && ok "sign-in session survives the upgrade" || bad "session lost in the upgrade"

@@ -40,7 +40,7 @@ existing release must say which layout it has:
 
 Other changes you will see:
 
-- The application images are those of `ochocast/ochocast@8ad1c07` or later: the SFU's internal API
+- The application images are those of `ochocast/ochocast@65eddd5` or later: the SFU's internal API
   now requires `SFU_CONTROL_TOKEN`, and speakers get the stream key from the backend. Older
   application images do not work with this chart's SFU routes.
 - Self sign-up is off for new installs (`oidc.bundled.registrationAllowed`). Existing realms keep

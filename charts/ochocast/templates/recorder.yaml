@@ -71,6 +71,9 @@ spec:
                 secretKeyRef:
                   name: {{ ternary (include "ochocast.keycloak.secretName" .) $r.existingSecret (eq .Values.oidc.mode "bundled") }}
                   key: recorderPassword
+            # It asks the control plane which worker carries a live (with the control token).
+            - name: CONTROL_PLANE_URL
+              value: {{ include "ochocast.sfuInternalUrl" . | quote }}
             {{- include "ochocast.sfuControl.env" . | nindent 12 }}
             {{- include "ochocast.trustedCA.env" . | nindent 12 }}
           readinessProbe:

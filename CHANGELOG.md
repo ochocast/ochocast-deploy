@@ -4,7 +4,7 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## 0.3.0
 
-Production hardening. Needs the application at `ochocast/ochocast@8ad1c07` or later.
+Production hardening. Needs the application at `ochocast/ochocast@65eddd5` or later.
 
 Security
 - The SFU control plane's internal API is closed: worker registration, room creation, room keys,

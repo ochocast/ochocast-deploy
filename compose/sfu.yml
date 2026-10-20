@@ -57,6 +57,8 @@ services:
       KEYCLOAK_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
       RECORDING_USER_USERNAME: recorder
       RECORDING_USER_PASSWORD: ${KC_RECORDER_PASSWORD}
+      # Asked which worker carries a live, with the control token.
+      CONTROL_PLANE_URL: http://sfu-controlplane:8090
       SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
     volumes:
       - recordings:/var/recordings

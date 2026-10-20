@@ -92,7 +92,8 @@ helm template t . -f examples/values-scaleway.yaml | grep -q 'path: /control/reg
   && ok "control plane, workers, backend and recorder share the SFU control token" || bad "SFU control token not everywhere"
 grep -q 'name: t-ochocast-sfu-control$' <<<"$out" && ok "SFU control token generated" || bad "SFU control token Secret missing"
 grep -A1 'name: CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "http://t-ochocast-sfu-controlplane:8090"' \
-  && ok "backend reaches the control plane inside the cluster" || bad "backend uses the public control plane URL"
+  && [ "$(grep -A1 'name: CONTROL_PLANE_URL' <<<"$out" | grep -c 'value: "http://t-ochocast-sfu-controlplane:8090"')" = 2 ] \
+  && ok "backend and recorder reach the control plane inside the cluster" || bad "backend or recorder uses the public control plane URL"
 grep -q 'terminationGracePeriodSeconds: 7230' <<<"$out" && grep -q 'name: DRAIN_TIMEOUT' <<<"$out" \
   && ok "SFU workers drain their lives before stopping" || bad "SFU workers stop without draining"
 dropped=$(grep -c 'drop: \[ALL\]' <<<"$out")
