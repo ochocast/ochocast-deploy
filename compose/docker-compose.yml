@@ -66,6 +66,11 @@ services:
       # Browsers upload videos in parts straight to S3. SeaweedFS does not return per-part SHA-256
       # checksums, so the backend checks the parts by ETag. No transcoding: videos play as uploaded.
       UPLOAD_CHECKSUM_MODE: etag
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 15s
+      start_period: 120s
+      retries: 4
     depends_on:
       db-bootstrap:
         condition: service_completed_successfully
@@ -84,6 +89,35 @@ services:
       PG_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./backend/db-bootstrap.sh:/db-bootstrap.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # One compressed dump of every database (application and Keycloak) a day in ./backups, the
+  # oldest removed after BACKUP_RETENTION_DAYS. Restore: docs/operations.md, "Backups".
+  backup:
+    image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ochocast
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          f=/backups/ochocast-$$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+          if pg_dumpall --clean --if-exists | gzip > "$$f.tmp" && mv "$$f.tmp" "$$f"; then
+            echo "backup: $$f"
+          else
+            rm -f "$$f.tmp"; echo "backup FAILED" >&2
+          fi
+          find /backups -name 'ochocast-*.sql.gz' -mtime +"$$RETENTION_DAYS" -delete
+          sleep 86400
+        done
+    volumes:
+      - ./backups:/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -126,6 +160,15 @@ services:
       KC_BACKEND_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
       KC_RECORDER_PASSWORD: ${KC_RECORDER_PASSWORD}
       KEYCLOAK_SSL_REQUIRED: ${KEYCLOAK_SSL_REQUIRED:-external}
+      # Read on the first import only; afterwards change them in the admin console.
+      KEYCLOAK_REGISTRATION_ALLOWED: ${KEYCLOAK_REGISTRATION_ALLOWED:-true}
+      KEYCLOAK_EMAIL_ENABLED: ${KEYCLOAK_EMAIL_ENABLED:-false}
+      KEYCLOAK_SMTP_HOST: ${KEYCLOAK_SMTP_HOST:-}
+      KEYCLOAK_SMTP_PORT: ${KEYCLOAK_SMTP_PORT:-587}
+      KEYCLOAK_SMTP_FROM: ${KEYCLOAK_SMTP_FROM:-}
+      KEYCLOAK_SMTP_AUTH: ${KEYCLOAK_SMTP_AUTH:-false}
+      KEYCLOAK_SMTP_USER: ${KEYCLOAK_SMTP_USER:-}
+      KEYCLOAK_SMTP_PASSWORD: ${KEYCLOAK_SMTP_PASSWORD:-}
     volumes:
       - ./keycloak/ochocast-realm.json:/opt/keycloak/data/import/ochocast-realm.json:ro
     ports:

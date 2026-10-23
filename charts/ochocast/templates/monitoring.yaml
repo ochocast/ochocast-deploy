@@ -1,0 +1,120 @@
+{{- $full := include "ochocast.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $m := .Values.metrics -}}
+{{- if $m.serviceMonitor.enabled }}
+{{- if eq .Values.oidc.mode "bundled" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $full }}-keycloak
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ochocast.labels" . | nindent 6 }}
+      app.kubernetes.io/component: keycloak
+  endpoints:
+    - port: management
+      path: /auth/metrics
+      interval: {{ $m.serviceMonitor.interval }}
+{{- end }}
+{{- if eq .Values.sfu.mode "scaleway" }}
+---
+# The control plane exposes its autoscaler metrics (workers, provisioning) in scaleway mode, behind
+# the SFU control token.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $full }}-sfu-controlplane
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ochocast.labels" . | nindent 6 }}
+      app.kubernetes.io/component: sfu-controlplane
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ $m.serviceMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ include "ochocast.sfuControl.secretName" . }}
+          key: token
+{{- end }}
+{{- end }}
+{{- if $m.prometheusRule.enabled }}
+---
+# Needs kube-state-metrics and the kubelet metrics (both part of kube-prometheus-stack).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: ochocast.{{ $ns }}.{{ .Release.Name }}
+      rules:
+        - alert: OchocastComponentDown
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment=~"{{ $full }}-.*"} == 0
+            or kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset=~"{{ $full }}-.*"} == 0
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "Ochocast {{ "{{ $labels.deployment }}{{ $labels.statefulset }}" }} has no pod ready"
+            description: "No pod of this component has been ready for 5 minutes. kubectl -n {{ $ns }} describe pods; kubectl -n {{ $ns }} logs."
+        - alert: OchocastPodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $full }}-.*"}[30m]) > 3
+          labels: { severity: warning }
+          annotations:
+            summary: "Ochocast pod {{ "{{ $labels.pod }}" }} restarts repeatedly"
+            description: "More than 3 restarts in 30 minutes (container {{ "{{ $labels.container }}" }}). Check its logs with --previous."
+        - alert: OchocastVolumeFilling
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="{{ $ns }}", persistentvolumeclaim=~".*{{ $full }}-.*"}
+              / kubelet_volume_stats_capacity_bytes{namespace="{{ $ns }}", persistentvolumeclaim=~".*{{ $full }}-.*"} < 0.15
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Volume {{ "{{ $labels.persistentvolumeclaim }}" }} is more than 85% full"
+            description: "Grow the PersistentVolumeClaim (its StorageClass must allow expansion) before it fills up."
+        {{- if and (eq .Values.postgresql.mode "bundled") .Values.postgresql.bundled.backup.enabled }}
+        - alert: OchocastBackupFailed
+          expr: kube_job_status_failed{namespace="{{ $ns }}", job_name=~"{{ $full }}-postgresql-backup-.*"} > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "An Ochocast database backup failed"
+            description: "Job {{ "{{ $labels.job_name }}" }} failed. kubectl -n {{ $ns }} logs job/{{ "{{ $labels.job_name }}" }} --all-containers."
+        - alert: OchocastBackupLate
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="{{ $ns }}", cronjob="{{ $full }}-postgresql-backup"} > 26 * 3600
+          labels: { severity: critical }
+          annotations:
+            summary: "No successful Ochocast database backup for more than 26 hours"
+            description: "The last good dump is older than a day. Check the CronJob {{ $full }}-postgresql-backup and the backups bucket."
+        {{- end }}
+        {{- if eq .Values.sfu.mode "kubernetes" }}
+        - alert: OchocastSFUAtCapacity
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas{namespace="{{ $ns }}", horizontalpodautoscaler="{{ $full }}-sfu-worker"}
+              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace="{{ $ns }}", horizontalpodautoscaler="{{ $full }}-sfu-worker"}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Ochocast live streaming runs at its maximum number of SFU workers"
+            description: "New lives and viewers share busy workers. Raise sfu.kubernetes.autoscaling.maxReplicas (and open the UDP ports it needs)."
+        {{- end }}
+{{- end }}

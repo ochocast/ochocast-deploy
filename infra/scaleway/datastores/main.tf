@@ -1,8 +1,12 @@
 # Managed PostgreSQL on the cluster's private network (no public endpoint), one database and
-# one non-admin user per environment, and the four buckets per environment with an access key.
+# one non-admin user per environment for the application and another for its Keycloak, and the
+# four buckets per environment with an access key.
 
 terraform {
   required_version = ">= 1.6"
+  # State in a Scaleway bucket: tofu init -backend-config=../backend.hcl -backend-config="key=<module>.tfstate"
+  # (see ../backend.hcl.example).
+  backend "s3" {}
   required_providers {
     scaleway = {
       source  = "scaleway/scaleway"
@@ -92,6 +96,41 @@ resource "scaleway_rdb_privilege" "env" {
   instance_id   = scaleway_rdb_instance.main.id
   user_name     = scaleway_rdb_user.env[each.key].name
   database_name = scaleway_rdb_database.env[each.key].name
+  permission    = "all"
+}
+
+# Keycloak gets its own database and user per environment: a compromised Keycloak cannot read
+# application data, and each can be restored on its own.
+resource "random_password" "keycloak" {
+  for_each         = toset(var.environments)
+  length           = 32
+  special          = true
+  override_special = "-_"
+  min_special      = 1
+  min_upper        = 1
+  min_lower        = 1
+  min_numeric      = 1
+}
+
+resource "scaleway_rdb_database" "keycloak" {
+  for_each    = toset(var.environments)
+  instance_id = scaleway_rdb_instance.main.id
+  name        = "keycloak_${each.key}"
+}
+
+resource "scaleway_rdb_user" "keycloak" {
+  for_each    = toset(var.environments)
+  instance_id = scaleway_rdb_instance.main.id
+  name        = "keycloak_${each.key}"
+  password    = random_password.keycloak[each.key].result
+  is_admin    = false
+}
+
+resource "scaleway_rdb_privilege" "keycloak" {
+  for_each      = toset(var.environments)
+  instance_id   = scaleway_rdb_instance.main.id
+  user_name     = scaleway_rdb_user.keycloak[each.key].name
+  database_name = scaleway_rdb_database.keycloak[each.key].name
   permission    = "all"
 }
 

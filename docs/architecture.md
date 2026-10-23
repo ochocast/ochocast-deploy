@@ -23,13 +23,15 @@
 | Browser | ingress or proxy | 443 `/socket.io` | chat (websocket) |
 | Browser | Keycloak | 443 | login pages, tokens |
 | Browser | S3 | 443 | pre-signed downloads |
-| Browser, OBS | SFU control plane | 443 | room status, WHIP, viewer signalling |
+| Browser, OBS | SFU control plane | 443 `/whip`, `/viewer`, `/stream-status`, `/room/viewers` | WHIP, viewer signalling, live status (the only public SFU routes) |
+| Browser | ingress or proxy | 443 `/api/tracks/<id>/live-room` | a speaker's room key, through the backend |
 | Browser, OBS | SFU worker | UDP range | media |
 | Backend | PostgreSQL | 5432 | SQL |
 | Backend | S3 | 443 | uploads |
 | Backend | Keycloak | 443 | realm keys (token validation) |
-| Backend | SFU control plane | 443 or internal | room creation |
-| SFU worker | SFU control plane | 443 or internal | registration, heartbeat every 5 s |
+| Backend | SFU control plane | internal (or 443 with an external SFU) | room creation, room keys, recorder discovery, with `SFU_CONTROL_TOKEN` |
+| Backend | Redis | 6379 | chat between backend replicas (optional) |
+| SFU worker | SFU control plane | internal, or 443 for Scaleway worker VMs | registration, heartbeat every 5 s, with `SFU_CONTROL_TOKEN` |
 | SFU control plane | worker | signalling port | proxies WHIP and viewer requests |
 
 ## Settings each component reads
@@ -42,7 +44,8 @@ Backend: `PORT`, `NODE_ENV`, `PUBLIC_API_URL`, `PG_HOST`, `PG_PORT`, `PG_DATABAS
 `PG_USERNAME`, `PG_PASSWORD`, `AUTH_SERVER_URL`, `AUTH_REALM`, `AUTH_CLIENT_ID`, `AUTH_SECRET`,
 `KEYCLOAK_TOKEN_VALIDATION`, `STOCK_SERVER_URL`, `STOCK_REGION`, `STOCK_CLIENT_ID`,
 `STOCK_SECRET`, `STOCK_MEDIA_BUCKET`, `STOCK_MINIATURE_BUCKET`, `STOCK_PROFILE_PICTURE_BUCKET`,
-`STOCK_BRANDING_BUCKET`, `CONTROL_PLANE_URL`, and optionally `RECORDING_VM_URL`,
+`STOCK_BRANDING_BUCKET`, `CONTROL_PLANE_URL`, `SFU_CONTROL_TOKEN`, `CORS_ALLOWED_ORIGINS`, and
+optionally `REDIS_URL`, `RECORDING_VM_URL`,
 `UPLOAD_CHECKSUM_MODE`, and for transcoding (off here) `TRANSCODING_QUEUE_PROVIDER` and its settings.
 
 The chart and the Compose file set all of them; you only give hostnames and Secrets.

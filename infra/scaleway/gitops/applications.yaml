@@ -1,6 +1,8 @@
 # Argo CD Applications for two environments. Replace REPO_URL with your private ops repository
 # (a copy of this template), then:  kubectl apply -f applications.yaml
-# Every merge to main is deployed: keep main protected.
+# Staging follows the branch "main": every merge is deployed there. Production follows the branch
+# "production" and changes only when you promote what staging ran (README, "Deploying a new
+# version"). Protect both branches (reviews required, no force push).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -10,7 +12,7 @@ spec:
   project: default
   source:
     repoURL: REPO_URL
-    targetRevision: main
+    targetRevision: production
     path: infra/scaleway/gitops/environments/production/sealed
   destination:
     server: https://kubernetes.default.svc
@@ -28,7 +30,7 @@ spec:
   project: default
   source:
     repoURL: REPO_URL
-    targetRevision: main
+    targetRevision: production
     path: charts/ochocast
     helm:
       valueFiles:

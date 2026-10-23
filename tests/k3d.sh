@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Chart end-to-end test on a throwaway k3d cluster (Traefik, local-path storage, NetworkPolicy
-# enforced by k3s): installs the chart from an empty database (with its bundled Keycloak and the
-# recorder) next to a test S3, registers a user, calls the API, checks the recorder's sign-in,
+# enforced by k3s): installs the chart from an empty database next to a test S3, in its production
+# shape: two backend replicas sharing the chat through Redis, a two-pod Keycloak cluster, the SFU
+# control plane and its autoscaled workers in the cluster, the recorder, every pod hardened.
+# Registers a user, calls the API, checks the SFU's internal API is closed, publishes a live over
+# WHIP and records it, drains an SFU worker, backs the database up to S3 and restores the dump,
 # upgrades and restarts, then turns the network policies on.
-# Usage: tests/k3d.sh   (needs k3d, kubectl, helm, docker, curl, openssl; host port 80 free)
-#        LOCAL_IMAGES=1 tests/k3d.sh uses ochocast-{frontend,backend,live-recorder}:local
-#        (built by tests/compose.sh, and docker compose -f docker-compose.yml -f sfu.yml build recorder)
-#        instead of pulling the published images.
+# Usage: tests/k3d.sh   (needs k3d, kubectl, helm, docker, curl, openssl, jq; host port 80 free)
+#        LOCAL_IMAGES=1 tests/k3d.sh uses ochocast-{frontend,backend,sfu-controlplane,sfu,live-recorder}:local
+#        (docker compose -f docker-compose.yml -f sfu.yml build, in compose/) instead of pulling the
+#        published images.
 # Never touches your kubeconfig; the cluster is deleted on exit.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -34,13 +37,16 @@ app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
 if [ -n "${LOCAL_IMAGES:-}" ]; then
   for i in ochocast-frontend ochocast-backend; do docker tag $i:local ghcr.io/ochocast/ochocast-deploy/$i:$app; done
   docker tag ochocast-live-recorder:local ghcr.io/ochocast/ochocast-deploy/live-recorder:$app
-  k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder}:$app >/dev/null 2>&1 \
+  docker tag ochocast-sfu-controlplane:local ghcr.io/ochocast/ochocast-deploy/sfu-controlplane:$app
+  docker tag ochocast-sfu:local ghcr.io/ochocast/ochocast-deploy/sfu:$app
+  k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app >/dev/null 2>&1 \
     && ok "local images imported as the chart defaults" || bad "image import"
 fi
 # Pods reach the public names through Traefik, as browsers do.
 kubectl -n kube-system create configmap coredns-custom --from-literal=ochocast.override="
 rewrite name exact $host traefik.kube-system.svc.cluster.local
-rewrite name exact s3.$host traefik.kube-system.svc.cluster.local" >/dev/null
+rewrite name exact s3.$host traefik.kube-system.svc.cluster.local
+rewrite name exact sfu.$host traefik.kube-system.svc.cluster.local" >/dev/null
 kubectl -n kube-system rollout restart deploy/coredns >/dev/null
 
 echo "[test S3]"
@@ -92,11 +98,18 @@ done
 ok "buckets created"
 
 echo "[install]"
+# Self sign-up on: the test registers its users on the sign-in page.
 set_=(--set host=$host --set ingress.className=traefik --set ingress.tls.enabled=false
   --set objectStorage.endpoint=http://s3.$host --set objectStorage.region=us-east-1 --set objectStorage.partChecksum=etag
-  --set recorder.enabled=true --set sfu.mode=external --set sfu.external.url=http://sfu.invalid)
+  --set oidc.bundled.registrationAllowed=true --set oidc.bundled.replicas=2
+  --set redis.mode=bundled --set backend.replicas=2
+  --set recorder.enabled=true --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.$host
+  --set sfu.kubernetes.autoscaling.maxReplicas=1 --set sfu.kubernetes.drainTimeoutSeconds=300)
 helm install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-minimal.yaml "${set_[@]}" \
-  --wait --timeout 10m >"$tmp/helm.log" 2>&1 && ok "helm install from an empty database" || { bad "helm install"; tail -5 "$tmp/helm.log"; k get pods; exit 1; }
+  --wait --timeout 15m >"$tmp/helm.log" 2>&1 && ok "helm install from an empty database (2 backends, 2 Keycloaks, SFU)" \
+  || { bad "helm install"; tail -5 "$tmp/helm.log"; k get pods; exit 1; }
+[ "$(k get pods -o jsonpath='{range .items[*]}{.spec.containers[*].securityContext.capabilities.drop}{"\n"}{end}' | grep -c ALL)" -ge 9 ] \
+  && ok "pods run with every capability dropped" || bad "pods without hardening"
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "frontend / through the ingress" || bad "frontend /"
 curl_ $base/auth/realms/ochocast/.well-known/openid-configuration | grep -q "\"issuer\":\"$base/auth/realms/ochocast\"" \
@@ -114,6 +127,17 @@ echo "[backend]"
 [ "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $base/api/users/login)" = 200 ] \
   && ok "API accepts the Keycloak token" || bad "token rejected by the backend"
 
+echo "[SFU: internal API closed]"
+cp_() { k exec deploy/$rel-backend -c backend -- node -e "fetch('http://$rel-sfu-controlplane:8090$1',{method:'$2',headers:{'X-SFU-Control-Token':process.argv[1]}}).then(async r=>console.log(r.status,await r.text()))" "${3:-}" 2>/dev/null; }
+for path in /control/topology /control/register_sfu /room/create /room/exists /recorder /metrics; do
+  [ "$(curl_ -o /dev/null -w '%{http_code}' "http://sfu.$host$path")" = 404 ] || { bad "$path public on the SFU host"; continue; }
+done
+ok "internal SFU API not routed from the Internet"
+[ "$(curl_ -o /dev/null -w '%{http_code}' "http://sfu.$host/health")" = 200 ] && ok "SFU public endpoints reachable" || bad "SFU host unreachable"
+cp_ /control/register_sfu POST | grep -q '^401' && ok "control plane refuses a worker without the token, even in the cluster" || bad "worker registration open"
+cp_ /control/operator_status GET "$(secret $rel-sfu-control token)" | grep -q "\"id\":\"$rel-sfu-worker-0\"" \
+  && ok "SFU worker registered with the token" || bad "no SFU worker registered"
+
 echo "[video]"
 make_test_video
 [ "$(upload)" = ready ] && ok "video uploaded in parts to S3 and played back unchanged" || bad "video upload or playback failed"
@@ -128,27 +152,89 @@ python3 -c 'import base64,json,sys; p=sys.argv[1].split(".")[1]; print(json.load
 [ "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $rec" $base/api/users/login)" = 200 ] \
   && ok "backend accepts the recorder's token" || bad "backend refuses the recorder's token"
 
+echo "[live: WHIP publish, recording]"
+create_event_track
+open_live_room
+anon=$(curl_ "http://sfu.$host/room/status?room_id=$track")
+! grep -q "$key" <<<"$anon" && ok "room key hidden from anonymous room status" || bad "room key leaked: $anon"
+host_ip=$(k get pod $rel-sfu-worker-0 -o jsonpath='{.status.hostIP}')
+k run publisher --image="$ffmpeg_image" --restart=Never --command -- ffmpeg -loglevel error -re \
+  -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 600 \
+  -c:v libx264 -profile:v baseline -tune zerolatency -pix_fmt yuv420p -g 30 -c:a libopus -ar 48000 -ac 2 \
+  -f whip "http://$rel-sfu-controlplane:8090/whip?room_id=$track&key=$key" >/dev/null
+live() { curl_ "http://sfu.$host/stream-status?room_id=$track" | grep -qiE '"(active|live|streaming)":true'; }
+for _ in $(seq 60); do live && break; sleep 2; done
+live && ok "live published over WHIP to a worker in the cluster ($host_ip)" || bad "no live: $(curl_ "http://sfu.$host/stream-status?room_id=$track"); $(k logs publisher 2>&1 | tail -2)"
+renew_token
+body=$(printf '{"trackId":"%s","roomId":"%s","roomKey":"%s","sfuUrl":"from-control-plane"}' "$track" "$track" "$key")
+code=$(api recordings/start -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "$body")
+[ "$code" = 201 ] && ok "recording started" || bad "recording start refused ($code)"
+sleep 20
+[ "$(api "recordings/stop/$track" -o /dev/null -w '%{http_code}' -X POST)" = 201 ] && ok "recording stopped" || bad "recording stop refused"
+for _ in $(seq 60); do
+  st=$(k exec statefulset/$rel-postgresql -- psql -U postgres -d ochocast -Atc "select transcoding_status from video_entity where title like 'Live smoke%'" 2>/dev/null | tr -d '[:space:]')
+  [ -n "$st" ] && [ "$st" != pending ] && break; sleep 3
+done
+[ "$st" = ready ] && ok "recorded live published as a video" || bad "recording not published (status ${st:-none}; recorder: $(k logs deploy/$rel-recorder --tail 3 2>&1 | tr '\n' ' '))"
+
+echo "[SFU worker drain]"
+k delete pod $rel-sfu-worker-0 --wait=false >/dev/null
+sleep 15
+[ -n "$(k get pod $rel-sfu-worker-0 -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null)" ] && live \
+  && ok "a stopping worker keeps its live running" || bad "worker stopped with a live on it"
+drain_log=$(k logs $rel-sfu-worker-0 2>&1 | grep 'DRAIN')
+grep -qE 'DRAIN.*waiting for [1-9][0-9]* live' <<<"$drain_log" && ok "it drains: no new lives, waits for the current one" \
+  || bad "no drain in the worker log: $(tr '\n' ' ' <<<"$drain_log")"
+k delete pod publisher --wait=false >/dev/null
+k wait --for=delete pod/$rel-sfu-worker-0 --timeout=120s >/dev/null 2>&1; sleep 5
+k rollout status statefulset/$rel-sfu-worker --timeout=3m >/dev/null 2>&1 \
+  && ok "worker stopped once its live ended, and came back" || bad "worker did not stop after its live"
+
+echo "[backup and restore]"
+k create job --from=cronjob/$rel-postgresql-backup backup-now >/dev/null
+k wait --for=condition=complete job/backup-now --timeout=5m >/dev/null 2>&1 && ok "backup job completed" || bad "backup job: $(k logs job/backup-now --all-containers 2>&1 | tail -3)"
+dump=$(k logs job/backup-now -c upload 2>/dev/null | grep -o 'ochocast-[0-9TZ]*\.sql\.gz' | tail -1)
+[ -n "$dump" ] && ok "dump stored in the backups bucket ($dump)" || bad "no dump in the bucket"
+k run restore --image="$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' charts/ochocast/values.yaml | head -1)" --env=POSTGRES_PASSWORD=restore >/dev/null
+k wait --for=condition=ready pod/restore --timeout=3m >/dev/null 2>&1; sleep 5
+k exec deploy/s3 -- wget -qO- "http://127.0.0.1:8888/buckets/ochocast-backups/postgresql/$dump" 2>/dev/null \
+  | k exec -i restore -- sh -c 'gunzip | psql -q -U postgres >/dev/null 2>&1'
+n=$(k exec restore -- psql -U postgres -d ochocast -Atc "select count(*) from video_entity" 2>/dev/null | tr -d '[:space:]')
+users=$(k exec restore -- psql -U postgres -d keycloak -Atc "select count(*) from user_entity" 2>/dev/null | tr -d '[:space:]')
+[ "${n:-0}" -ge 2 ] && [ "${users:-0}" -ge 2 ] && ok "dump restores on an empty server: $n videos, $users Keycloak users" \
+  || bad "restore incomplete (videos ${n:-none}, users ${users:-none})"
+k delete pod restore --wait=false >/dev/null
+
 echo "[upgrade + restart]"
+renew_token
 pw=$(secret $rel-postgresql password)
-helm upgrade $rel charts/ochocast -n $ns --reuse-values --wait --timeout 5m >/dev/null 2>&1 \
+helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --timeout 5m >/dev/null 2>&1 \
   && k rollout restart deploy/$rel-backend >/dev/null && k rollout status deploy/$rel-backend --timeout=5m >/dev/null \
   && ok "helm upgrade and backend restart" || bad "upgrade or restart"
 [ "$(secret $rel-postgresql password)" = "$pw" ] && ok "generated database password kept" || bad "database password changed"
 newest=$(k get pod -l app.kubernetes.io/instance=$rel,app.kubernetes.io/component=backend --sort-by=.metadata.creationTimestamp -o name | tail -1)
-k logs "$newest" -c db-bootstrap | grep -q "already initialised" && ok "bootstrap skipped on a used database" || bad "bootstrap ran again"
-[ "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $base/api/users/login)" = 200 ] \
-  && ok "API still accepts the token after the restart" || bad "API after restart"
+migrate_log=$(k logs "$newest" -c db-migrate 2>&1)
+grep -q "already initialised" <<<"$migrate_log" && ok "bootstrap skipped on a used database" \
+  || bad "bootstrap ran again ($newest): $(tail -5 <<<"$migrate_log" | tr '\n' ' ')"
+# Access tokens last 5 minutes: the upgrade takes longer. The session survives it (Keycloak cluster).
+renew_token
+[ -n "$token" ] && ok "sign-in session survives the upgrade" || bad "session lost in the upgrade"
+code=$(curl_ -o "$tmp/after" -w '%{http_code}' -H "Authorization: Bearer $token" $base/api/users/login)
+[ "$code" = 200 ] && ok "API still accepts the token after the restart" || bad "API after restart: $code $(head -c 200 "$tmp/after")"
 
 echo "[network policies, enforced by k3s]"
 # The backend reaches Keycloak and S3 by their public URLs, back through the ingress controller (as
 # browsers need those URLs for signed uploads). Ports written in URLs are covered by tests/chart.sh.
-helm upgrade $rel charts/ochocast -n $ns --reuse-values --wait --timeout 5m \
+helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --timeout 5m \
   --set networkPolicy.enabled=true --set networkPolicy.ingressControllerNamespace=kube-system >/dev/null 2>&1 \
   && ok "every pod ready with policies on (Keycloak and S3 through the ingress)" || bad "a pod blocked by the policies"
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test passes the default-deny policies" || bad "helm test blocked"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "ingress controller still reaches the frontend" || bad "frontend blocked"
 renew_token
 [ "$(upload)" = ready ] && ok "video upload works with policies on (backend to S3)" || bad "video upload blocked by the policies"
+k delete job backup-now >/dev/null
+k create job --from=cronjob/$rel-postgresql-backup backup-policies >/dev/null
+k wait --for=condition=complete job/backup-policies --timeout=5m >/dev/null 2>&1 && ok "backup works with policies on" || bad "backup blocked by the policies"
 k run intruder --image=busybox:1.36 --restart=Never --command -- nc -z -w 5 $rel-backend 80 >/dev/null
 k wait pod/intruder --for=jsonpath='{.status.phase}'=Failed --timeout=60s >/dev/null 2>&1 \
   && ok "a pod outside the release cannot reach the backend" || bad "policies not enforced"

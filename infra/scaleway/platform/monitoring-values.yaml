@@ -1,0 +1,27 @@
+# kube-prometheus-stack for the chart's alerts (metrics.serviceMonitor / metrics.prometheusRule).
+# Prometheus picks up ServiceMonitors and PrometheusRules from every namespace.
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 15d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: scw-bssd
+          resources: { requests: { storage: 20Gi } }
+alertmanager:
+  alertmanagerSpec:
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: scw-bssd
+          resources: { requests: { storage: 2Gi } }
+  # Route alerts to your team: e-mail, Slack, PagerDuty... (Alertmanager "receivers").
+grafana:
+  persistence: { enabled: true, storageClassName: scw-bssd, size: 2Gi }
+# Talos runs these control plane components on the host: not scraped by default.
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+kubeEtcd: { enabled: false }

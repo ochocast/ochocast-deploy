@@ -22,13 +22,22 @@ First time? Follow the step-by-step guide with troubleshooting in the
 1. A Linux machine with Docker, 2 vCPU and 4 GB RAM or more, ports 80 and 443 open.
 2. DNS records pointing at it: `<host>` and `s3.<host>` (and `sfu.<host>` for live streaming).
 3. In `.env`: `OCHOCAST_HOST=<host>`, `OCHOCAST_SCHEME=https`, `OCHOCAST_PUBLIC_PORT=443`,
-   `KEYCLOAK_SSL_REQUIRED=external`, `ACME_EMAIL=<you>`.
+   `KEYCLOAK_SSL_REQUIRED=external`, `ACME_EMAIL=<you>`. For a company: `KEYCLOAK_REGISTRATION_ALLOWED=false`
+   (you create the accounts, or connect your identity provider in the admin console) and the
+   `KEYCLOAK_SMTP_*` settings with `KEYCLOAK_EMAIL_ENABLED=true` (password reset).
 4. `docker compose up -d --build`. Caddy gets the certificates on the first request.
+5. Copy `./backups` (one dump a day) off the machine on a schedule, and test a restore once
+   (Administration, below).
+
+For more than one machine, high availability or autoscaled live streaming, use the Helm chart
+([`docs/production.md`](../docs/production.md)).
 
 Keycloak reads `keycloak/ochocast-realm.json` **only on its first start**. If you change the host
 afterwards, edit the `ochocast` client's redirect URI and web origin in the admin console. An
 install started before 2026-10-16 has no `recorder` user: create it in the admin console (password =
 `KC_RECORDER_PASSWORD`, which `./gen-secrets.sh` adds) and enable "Direct access grants" on `nest-back`.
+After updating this folder, run `./gen-secrets.sh` again: it adds the settings a newer version needs
+(for example `SFU_CONTROL_TOKEN`) and keeps the existing ones.
 
 ## Live streaming
 
@@ -42,7 +51,12 @@ switch saves the live as a video). Open the UDP range
 machine's public IPv4. Always pass both files to later `docker compose` commands.
 
 A Kubernetes install can use this file alone on a VM for its SFU: set the chart's
-`sfu.mode=external` and `sfu.external.url=https://sfu.<host>`.
+`sfu.mode=external`, `sfu.external.url=https://sfu.<host>` and `sfu.controlToken.existingSecret`
+(a Secret holding this machine's `SFU_CONTROL_TOKEN` under `token`). The internal API is routed only
+for requests carrying that token.
+
+A worker stopped by `docker compose stop` or an upgrade first waits for its lives to end (up to two
+hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 
 ## Administration
 
@@ -51,9 +65,10 @@ A Kubernetes install can use this file alone on a VM for its SFU: set the chart'
   logins) is reachable through the public site. From
   another machine: `ssh -L 8081:localhost:8081 <server>`.
 - Logs: `docker compose logs -f backend`.
-- Backups: the volumes `ochocast_postgres_data` (application and Keycloak databases) and
-  `ochocast_s3_data` (files). For example:
-  `docker compose exec postgres pg_dumpall -U ochocast > backup.sql`.
+- Backups: the `backup` service dumps every database (application and Keycloak) once a day into
+  `./backups`, kept `BACKUP_RETENTION_DAYS` days. Files are in the volume `ochocast_s3_data`.
+  Restore a dump into a fresh install (before it is used):
+  `gunzip -c backups/ochocast-<date>.sql.gz | docker compose exec -T postgres psql -U ochocast -d postgres`.
 
 ## Files
 

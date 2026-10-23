@@ -23,6 +23,8 @@ cleanup() {
 }
 trap cleanup EXIT
 cp_=http://127.0.0.1:18091
+# Rooms are created through the control plane's internal API, with its token (as the backend does).
+token_hdr="X-SFU-Control-Token: $(k get secret $rel-sfu-control -o jsonpath='{.data.token}' | base64 -d)"
 
 echo "[load tool]"
 bench=$STATE_DIR/sfu-bench-$app
@@ -39,7 +41,7 @@ echo "[$lives lives x $viewers viewers for ${secs}s]"
 k get hpa $rel-sfu-worker --no-headers
 for i in $(seq "$lives"); do
   room=load-$(date +%s)-$i
-  key=$(curl -s $cp_/room/create -H 'Content-Type: application/json' -d "{\"room_id\":\"$room\"}" | jq -r '.key // empty')
+  key=$(curl -s $cp_/room/create -H "$token_hdr" -H 'Content-Type: application/json' -d "{\"room_id\":\"$room\"}" | jq -r '.key // empty')
   [ -n "$key" ] || { bad "room $room not created"; continue; }
   docker run -d --rm --name ochocast-load-$i --network host "$ffmpeg_image" -loglevel error -re \
     -f lavfi -i testsrc=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t "$secs" \

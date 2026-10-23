@@ -18,12 +18,9 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "frontend") | nindent 8 }}
     spec:
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
@@ -51,23 +48,20 @@ spec:
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
+          # Keeps serving while the ingress controller drops this pod from its endpoints, then stops.
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "10"] }
           livenessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 20
+          # The image's nginx starts as root on port 80 and writes its settings at start: it keeps
+          # only the capabilities for that (binding port 80, switching to its "nginx" worker user).
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 0 "add" (list "CHOWN" "SETUID" "SETGID" "NET_BIND_SERVICE")) | nindent 10 }}
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "ochocast.spread" (dict "root" . "component" "frontend") | nindent 6 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

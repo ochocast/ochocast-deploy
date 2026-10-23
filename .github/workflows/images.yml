@@ -2,7 +2,13 @@ name: images
 
 # Builds the five Ochocast images from the application commit in charts/ochocast/Chart.yaml
 # (appVersion) and publishes them as ghcr.io/<this repository>/<name>:<commit>, the chart's
-# defaults. Runs when that commit changes, or by hand.
+# defaults. Runs when that commit changes, or by hand. Each image carries an SBOM and build
+# provenance, is signed with Sigstore (keyless, by this workflow's identity) and scanned by Trivy:
+# the job fails on a critical vulnerability that has a fix, and every finding goes to the
+# repository's code scanning alerts. Verify an image:
+#   cosign verify ghcr.io/<repository>/<name>:<commit> \
+#     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@.*' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 on:
   push:
     branches: [main]
@@ -13,6 +19,8 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write          # keyless signing
+  security-events: write   # vulnerability reports
 
 jobs:
   build:
@@ -44,15 +52,41 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: app/${{ matrix.context }}
           file: app/${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: mode=max
+          sbom: true
           tags: ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ steps.app.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.app.outputs.commit }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.description=Ochocast ${{ matrix.name }}, built from github.com/ochocast/ochocast@${{ steps.app.outputs.commit }} (MIT)
+      - name: Sign
+        run: cosign sign --yes "ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+      - name: Scan (report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy-${{ matrix.name }}.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+      - uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        if: always()
+        with:
+          sarif_file: trivy-${{ matrix.name }}.sarif
+          category: image-${{ matrix.name }}
+      - name: Scan (gate on fixable critical vulnerabilities)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

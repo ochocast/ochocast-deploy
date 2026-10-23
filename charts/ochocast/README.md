@@ -1,8 +1,9 @@
 # Ochocast Helm chart
 
-Deploys the frontend, the backend, Keycloak (or points to yours) and, if you want, a single-pod
-PostgreSQL, the SFU control plane and the live recorder. The S3 storage is yours: browsers upload
-videos to it directly, so its CORS must allow `PUT` from the site and expose `ETag`.
+Deploys the frontend, the backend, Keycloak (or points to yours) and, if you want, a PostgreSQL
+server, a Redis for the chat, the SFU control plane with its workers, and the live recorder. The S3
+storage is yours: browsers upload videos to it directly, so its CORS must allow `PUT` from the site
+and expose `ETag`.
 
 ## Install
 
@@ -14,6 +15,11 @@ helm install ochocast . -n ochocast -f examples/values-minimal.yaml \
 helm test ochocast -n ochocast
 ```
 
+Self sign-up is off: create the first accounts in the Keycloak admin console (`helm status`
+prints how to reach it), or connect your company's identity provider. For a production install,
+follow [`docs/production.md`](../../docs/production.md). Upgrading: [`docs/upgrading.md`](../../docs/upgrading.md)
+(always `helm upgrade --reset-then-reuse-values`, never `--reuse-values`).
+
 ## Examples
 
 | File | Setup |
@@ -21,6 +27,7 @@ helm test ochocast -n ochocast
 | `examples/values-minimal.yaml` | PostgreSQL and Keycloak in the release, your S3, no live streaming |
 | `examples/values-external.yaml` | managed PostgreSQL, S3, Keycloak and an SFU running on a VM; network policies on |
 | `examples/values-scaleway.yaml` | the reference instance: managed PostgreSQL, Keycloak in the release, SFU worker VMs created on Scaleway, lives recorded |
+| `examples/values-onprem.yaml` | one machine or a bare-metal cluster: SFU workers in the cluster, autoscaled, private CA |
 
 ## Main settings
 
@@ -28,27 +35,37 @@ helm test ochocast -n ochocast
 |---|---|
 | `host` | public hostname: `/` frontend, `/api` and `/socket.io` backend |
 | `image.registry`, `image.tag` | the published images and the tested app version by default; set them for your own builds (component `*.image.repository` / `*.image.tag` override) |
-| `postgresql.mode` | `bundled` (StatefulSet, no HA) or `external` (`postgresql.external.*`) |
+| `postgresql.mode` | `bundled` (StatefulSet, one pod, daily dumps to S3) or `external` (`postgresql.external.*`) |
+| `postgresql.bundled.backup.*` | schedule and retention of the dumps, in the bucket `objectStorage.buckets.backups` |
 | `objectStorage.*` | S3 endpoint, region, Secret with `accessKey`/`secretKey`, bucket names |
-| `oidc.mode` | `bundled` (Keycloak in the release on `<host>/auth`, default) or `external` (`oidc.serverUrl`, `realm`, `existingSecret`) |
 | `objectStorage.partChecksum` | `sha256` (default: Scaleway, AWS) or `etag` (S3 services that do not return per-part SHA-256, such as SeaweedFS or MinIO) |
+| `oidc.mode` | `bundled` (Keycloak in the release on `<host>/auth`, default) or `external` (`oidc.serverUrl`, `realm`, `existingSecret`) |
+| `oidc.bundled.*` | `replicas` (a cluster above 1), `registrationAllowed`, `smtp`, its own `database` |
+| `backend.replicas`, `backend.autoscaling` | above 1 needs `redis.mode` (`bundled` or `external`): the chat shares its rooms through Redis |
 | `recorder.enabled` | records lives and publishes them as videos (needs `sfu.mode` other than `none`) |
-| `sfu.mode` | `none`, `external` (`sfu.external.url`) or `scaleway` (`sfu.scaleway.*`) |
+| `sfu.mode` | `none`, `external` (`sfu.external.url`), `scaleway` (worker VMs on demand) or `kubernetes` (worker pods, autoscaled) |
+| `sfu.controlToken.existingSecret` | the token the SFU's internal API requires (generated when empty) |
 | `ingress.*` | class, annotations, TLS Secret or cert-manager `clusterIssuer` |
 | `networkPolicy.enabled` | default-deny policies, only if your CNI enforces them |
+| `securityContext.enabled` | non-root, read-only, capability-free containers (on by default) |
+| `metrics.*` | ServiceMonitors and alert rules for the Prometheus Operator |
 
 Every key is documented in `values.yaml`; `values.schema.json` and `templates/_checkConfig.tpl`
 reject wrong types and missing combinations before anything is applied.
 
 ## Notes
 
-- The backend's `db-bootstrap` init container builds the schema of an empty database, then does
-  nothing on later starts (`files/db-bootstrap.sh`).
-- Generated secrets (bundled PostgreSQL password, bundled Keycloak's client secret, admin and
-  recorder passwords) are created once and kept (`helm.sh/resource-policy: keep`). Under Argo CD or
-  `helm template`, set the matching `existingSecret`: a generated value would change on every render.
-- The bundled Keycloak keeps its data in the schema `keycloak` of the application database and
-  imports `files/ochocast-realm.json` on its first start (same file as Compose). Its admin console
-  is not routed: `helm status` prints the port-forward command and how to read the admin password.
-- `backend.replicas` is 0 or 1: each replica runs the migrations at startup, and the chat only
-  works within one replica (see `docs/known-issues.md`).
+- Migrations run in the backend's `db-migrate` init container, once per rollout, under a database
+  lock (`files/db-migrate.js`). On an empty database it first builds the schema the migration
+  history cannot replay (`files/db-bootstrap.sh`).
+- Generated secrets (database passwords, Keycloak's client secret, admin and recorder passwords,
+  the SFU control token) are created once and kept (`helm.sh/resource-policy: keep`). Under Argo CD
+  or `helm template`, set the matching `existingSecret`: a generated value would change on every render.
+- The bundled Keycloak imports `files/ochocast-realm.json` on its first start (same file as
+  Compose). Its admin console is not routed: `helm status` prints the port-forward command and how
+  to read the admin password.
+- The SFU host only routes what streamers and viewers use (`/whip`, `/viewer`, `/stream-status`,
+  `/room/viewers`, `/health`); room creation and room keys go through the backend, which checks the
+  user may stream on the track.
+- SFU workers drain before they stop: no new lives, then they wait up to
+  `sfu.kubernetes.drainTimeoutSeconds` for their current lives to end.

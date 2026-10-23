@@ -26,7 +26,7 @@ grep -q 'kind: NetworkPolicy' <<<"$out" && ok "network policies rendered when en
 grep -q 'name: t-ochocast-within-release' <<<"$out" \
   && ok "network policies let the release's pods (and helm test) talk to each other" || bad "no within-release policy"
 n=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=bundled --set nodeSelector.pool=x | grep -c 'pool: x')
-[ "$n" = 6 ] && ok "nodeSelector reaches all 6 workloads" || bad "nodeSelector reaches $n of 6 workloads"
+[ "$n" = 7 ] && ok "nodeSelector reaches all 7 workloads (with the backup job)" || bad "nodeSelector reaches $n of 7 workloads"
 helm template t . -f examples/values-minimal.yaml | grep -q 'proxy-body-size: 16m' \
   && ok "upload thumbnails and subtitles allowed by default" || bad "default ingress refuses bodies over 1 MB"
 helm template t . -f examples/values-scaleway.yaml --set ingress.tls.sfuSecretName=sfu-cert | grep -q 'secretName: sfu-cert' \
@@ -36,7 +36,8 @@ grep -A1 'name: UPLOAD_CHECKSUM_MODE' <<<"$out" | grep -q 'value: "sha256"' && o
 helm template t . -f examples/values-minimal.yaml --set objectStorage.partChecksum=etag | grep -A1 'name: UPLOAD_CHECKSUM_MODE' | grep -q 'value: "etag"' \
   && ok "ETag part checks for S3 services without SHA-256" || bad "objectStorage.partChecksum ignored"
 grep -q 'port: 8080' <<<"$out" && ok "egress opens the recorder port from its URL" || bad "egress blocks the recorder on :8080"
-grep -q 'name: db-bootstrap' <<<"$out" && ok "database bootstrap init container rendered" || bad "db-bootstrap missing"
+grep -q 'name: db-migrate' <<<"$out" && grep -q 'command: \["node", "dist/main.js"\]' <<<"$out" \
+  && ok "migrations in an init container under a lock, not at backend start" || bad "db-migrate missing"
 cmp -s files/db-bootstrap.sh ../../compose/backend/db-bootstrap.sh && ok "chart and compose use the same db-bootstrap.sh" || bad "db-bootstrap.sh copies differ"
 cmp -s files/ochocast-realm.json ../../compose/keycloak/ochocast-realm.json && ok "chart and compose import the same realm" || bad "ochocast-realm.json copies differ"
 
@@ -73,11 +74,66 @@ grep -A1 'name: AUTH_SERVER_URL' <<<"$out" | grep -q 'value: "https://ochocast.1
   && ok "public port written in the Keycloak URLs" || bad "public port missing from Keycloak URLs"
 grep -A1 'name: REACT_APP_SFU_CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "https://sfu.ochocast.192.0.2.10.nip.io:8443"' \
   && ok "SFU control plane URL has the public port" || bad "SFU URL"
-[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 2 ] && ok "backend and recorder trust the private CA" || bad "private CA not trusted"
+[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 3 ] && ok "backend, recorder and backup job trust the private CA" || bad "private CA not trusted"
 helm template t . -f examples/values-minimal.yaml | grep -q 'NODE_EXTRA_CA_CERTS\|kind: HorizontalPodAutoscaler' \
   && bad "CA or autoscaler rendered without being asked" || ok "no CA and no autoscaler by default"
 helm template t . -f examples/values-onprem.yaml --set networkPolicy.enabled=true | grep -q 'name: t-ochocast-sfu-workers$' \
   && ok "network policies let the control plane and its workers talk" || bad "SFU worker policy missing"
+
+echo "[production hardening]"
+out=$(helm template t . -f examples/values-onprem.yaml)
+sfu_ing=$(awk '/^kind: Ingress/{i++} i==2' <<<"$out")
+grep -q 'path: /whip$' <<<"$sfu_ing" && grep -q 'path: /viewer$' <<<"$sfu_ing" \
+  && ! grep -qE 'path: /(control|room/create|room/exists|room/status|recorder|metrics)?$' <<<"$sfu_ing" \
+  && ok "SFU ingress publishes only what streamers and viewers use" || bad "SFU ingress exposes the internal API"
+helm template t . -f examples/values-scaleway.yaml | grep -q 'path: /control/register_sfu' \
+  && ok "scaleway mode lets worker VMs register (token-protected)" || bad "scaleway workers cannot register"
+[ "$(grep -c 'name: SFU_CONTROL_TOKEN' <<<"$out")" = 4 ] \
+  && ok "control plane, workers, backend and recorder share the SFU control token" || bad "SFU control token not everywhere"
+grep -q 'name: t-ochocast-sfu-control$' <<<"$out" && ok "SFU control token generated" || bad "SFU control token Secret missing"
+grep -A1 'name: CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "http://t-ochocast-sfu-controlplane:8090"' \
+  && [ "$(grep -A1 'name: CONTROL_PLANE_URL' <<<"$out" | grep -c 'value: "http://t-ochocast-sfu-controlplane:8090"')" = 2 ] \
+  && ok "backend and recorder reach the control plane inside the cluster" || bad "backend or recorder uses the public control plane URL"
+grep -q 'terminationGracePeriodSeconds: 7230' <<<"$out" && grep -q 'name: DRAIN_TIMEOUT' <<<"$out" \
+  && ok "SFU workers drain their lives before stopping" || bad "SFU workers stop without draining"
+dropped=$(grep -c 'drop: \[ALL\]' <<<"$out")
+[ "$dropped" -ge 9 ] && ok "$dropped containers drop every Linux capability" || bad "only $dropped containers drop capabilities"
+[ "$(grep -c 'allowPrivilegeEscalation: true\|privileged: true' <<<"$out")" = 0 ] && ok "no privileged container" || bad "privileged container rendered"
+[ "$(grep -c 'automountServiceAccountToken: false' <<<"$out")" -ge 8 ] && ok "no pod mounts a Kubernetes token" || bad "a pod mounts a Kubernetes token"
+helm template t . -f examples/values-onprem.yaml --set securityContext.enabled=false | grep -q 'drop: \[ALL\]' \
+  && bad "securityContext.enabled=false ignored" || ok "hardening can be turned off for platforms that assign users"
+out=$(helm template t . -f examples/values-minimal.yaml)
+grep -q 'kind: CronJob' <<<"$out" && grep -q 'pg_dumpall' <<<"$out" && ok "bundled database backed up to S3 by default" || bad "no backup CronJob"
+helm template t . -f examples/values-external.yaml | grep -q 'kind: CronJob' && bad "backup job with an external database" || ok "no backup job with an external database"
+grep -q 'CREATE ROLE ochocast LOGIN' <<<"$out" && grep -q 'name: POSTGRES_USER, value: "postgres"' <<<"$out" \
+  && ok "application database user is not the superuser" || bad "application runs as the database superuser"
+grep -q 'jdbc:postgresql://t-ochocast-postgresql:5432/keycloak"' <<<"$out" && ! grep -q 'KC_DB_SCHEMA' <<<"$out" \
+  && ok "bundled Keycloak has its own database and user" || bad "Keycloak shares the application database"
+helm template t . -f examples/values-minimal.yaml --set oidc.bundled.database.dedicated=false | grep -q 'KC_DB_SCHEMA, value: keycloak' \
+  && ok "releases from chart 0.2 keep Keycloak in the application database" || bad "legacy Keycloak layout lost"
+grep -q 'name: KEYCLOAK_REGISTRATION_ALLOWED, value: "false"' <<<"$out" && ok "self sign-up off by default" || bad "self sign-up open by default"
+legacy=$(helm template t . -f examples/values-minimal.yaml --set postgresql.bundled.superuser=ochocast --set oidc.bundled.database.dedicated=false)
+grep -q 'name: POSTGRES_USER, value: "ochocast"' <<<"$legacy" && ! grep -q 'postgresPassword\|keycloakPassword\|CREATE ROLE' <<<"$legacy" \
+  && grep -A2 'name: PGDATABASE, value: "ochocast"' <<<"$legacy" | grep -q 'key: password' \
+  && ok "chart 0.2 databases upgrade in place (superuser and Keycloak layout kept, backups as that user)" || bad "legacy database layout"
+grep -A1 'readinessProbe:' <<<"$out" | grep -q 'path: /api/health' \
+  && ok "backend readiness checks /api/health" || bad "backend probes only the port"
+out=$(helm template t . -f examples/values-minimal.yaml --set redis.mode=bundled --set backend.replicas=3 --set frontend.replicas=2 --set oidc.bundled.replicas=2)
+[ "$(grep -c 'kind: PodDisruptionBudget' <<<"$out")" = 3 ] && ok "disruption budgets for every replicated component" || bad "disruption budgets missing"
+grep -A1 'name: REDIS_URL' <<<"$out" | grep -q 'redis://t-ochocast-redis:6379' && ok "backend replicas share the chat through Redis" || bad "REDIS_URL missing"
+grep -q 'topologySpreadConstraints' <<<"$out" && ok "replicas spread over nodes" || bad "no topology spread"
+helm template t . -f examples/values-minimal.yaml | grep -q 'kind: PodDisruptionBudget' \
+  && bad "a disruption budget blocks drains of a single replica" || ok "no disruption budget for single replicas"
+out=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=bundled --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true)
+[ "$(grep -c 'kind: ServiceMonitor' <<<"$out")" = 2 ] && grep -q 'alert: OchocastBackupLate' <<<"$out" && grep -q 'alert: OchocastComponentDown' <<<"$out" \
+  && ok "ServiceMonitors and alert rules rendered" || bad "monitoring objects missing"
+helm template t . -f examples/values-minimal.yaml | grep -q 'monitoring.coreos.com' && bad "monitoring objects without the CRDs" || ok "no Prometheus objects unless asked"
+
+for e in staging production; do
+  out=$(helm template t . -f ../../infra/scaleway/gitops/environments/$e/values.yaml 2>&1) \
+    && ! grep -q 'helm.sh/resource-policy: keep' <<<"$out" \
+    && ok "$e GitOps values render with no generated Secret (Argo CD)" || bad "$e GitOps values"
+done
 
 echo "[refused configurations]"
 refuse() { # refuse <expected message> <helm --set ...>
@@ -107,7 +163,12 @@ refuse "postgresql"                    --set postgresql.mode=sqlite
 refuse "does not match pattern"        --set host=https://live.example.org
 refuse "does not match pattern"        --set oidc.serverUrl=auth.example.org
 refuse "does not match pattern"        --set sfu.mode=external --set sfu.external.url=sfu.example.org
-refuse "maximum"                       --set backend.replicas=2
+refuse "needs redis.mode"              --set backend.replicas=2
+refuse "needs redis.mode"              --set backend.autoscaling.enabled=true
+refuse "redis.external.existingSecret" --set redis.mode=external
+refuse "controlToken.existingSecret"   --set sfu.mode=external --set sfu.external.url=https://sfu.example.org
+refuse "database.existingSecret"       --set oidc.bundled.database.host=kc-db.example.org
+refuse "buckets.backups"               --set objectStorage.buckets.backups=
 refuse "sfu.mode=kubernetes needs"     --set sfu.mode=kubernetes
 refuse "goes past port 65535"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.iceUdpPortMin=65500
 refuse "minReplicas is above"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.autoscaling.minReplicas=5

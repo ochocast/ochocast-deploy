@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 [ -f .env ] || cp env.example .env
-for key in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY; do
+for key in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY SFU_CONTROL_TOKEN; do
   grep -q "^${key}=" .env || echo "${key}=" >> .env   # keys added by a newer version of this template
   if grep -q "^${key}=$" .env; then
     value=$(openssl rand -hex 24)

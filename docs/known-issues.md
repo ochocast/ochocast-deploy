@@ -1,51 +1,54 @@
 # Known issues
 
-Found while building and testing this template in September 2026, against
-`ochocast/ochocast@3ba7fcd`; the template now runs `@88af2ed` (2026-10-16), where its workarounds
-still apply (the database bootstrap, a single backend replica). Items marked **app** need a change
-in the application repository.
+What still limits this template, as of chart 0.3 and `ochocast/ochocast@65eddd5` (2026-10-20).
+Items marked **app** need a change in the application repository. Fixed in 0.3: the SFU's open
+internal API, the single backend replica, the missing health endpoint, hard-coded CORS origins,
+lives cut by scale-down, a chat that trusted whatever identity its messages claimed, root
+containers, Keycloak sharing the application's database user, no backups of the bundled database, and the reference platform's retired ingress-nginx and missing
+StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 
 ## Application
 
 | Issue | Effect | Status |
 |---|---|---|
-| **app** The migration history cannot build an empty database: `AddChatMessageEditsAndReactions1733676000000` alters `chat_messages`, created by the later `CreateChatMessagesTable1760381861504`; `AlterVideoDurationToFloat1738191953000` alters a column added by `AddDurationToVideo1762900000000`. | Every fresh install crashes at startup. | Worked around by `db-bootstrap.sh` (schema from the entities, then migrations marked as applied). Fix in the app: make migrations replayable in timestamp order. |
-| **app** The backend cannot run more than one replica: every start runs `migration:run` without a lock, and socket.io has no adapter (Redis or similar) to share chat rooms between replicas. | One backend pod; the chart refuses `backend.replicas` above 1. | Open. Fix in the app: run migrations as a separate step, add a socket.io adapter. |
-| **app** No health endpoint in the backend. | Probes can only check the port. | Open. |
-| **app** CORS origins are hard-coded in `backend/src/main.ts` and `backend/src/chat/chat.gateway.ts`; `CORS_ALLOWED_ORIGINS` is ignored. | Only same-origin setups work (frontend and API on one host), which is what this template does. | Open. |
-| **app** The SFU autoscaler only has a Scaleway provider (`sfuServer/cmd/controlplane/main.go` calls `scaleway.New` directly, issue #152). | Elsewhere, no worker VMs on demand. | Open. The chart's `sfu.mode=kubernetes` scales worker pods on CPU instead (the control plane spreads lives over the workers that register); removing a worker ends its lives, so scale-down waits 10 minutes. |
-| **app** On first login the home page sometimes calls `/api/events` before the token is attached. | One 401 in the console; a reload fixes it. | Open, cosmetic. |
+| **app** The migration history cannot build an empty database: `AddChatMessageEditsAndReactions1733676000000` alters `chat_messages`, created by the later `CreateChatMessagesTable1760381861504`; `AlterVideoDurationToFloat1738191953000` alters a column added by `AddDurationToVideo1762900000000`. | A fresh install would crash at its first migration. | Worked around by `db-bootstrap.sh` (schema from the entities, then migrations marked as applied), run by `db-migrate`. Fix in the app: make migrations replayable in timestamp order. |
+| **app** The SFU autoscaler only has a Scaleway provider (`sfuServer/cmd/controlplane/main.go` calls `scaleway.New` directly, issue #152). | Elsewhere, no worker VMs on demand. | The chart's `sfu.mode=kubernetes` scales worker pods on CPU instead; workers drain before they stop. |
+| **No transcoding.** The app transcodes through Scaleway Queues and serverless ffmpeg jobs, or not at all; this template runs it with transcoding off (`TRANSCODING_QUEUE_PROVIDER` unset). | Videos play as uploaded: one quality, no adaptive streaming, and only mp4, mov, m4v and webm files are accepted. Lives recorded by the recorder are mp4. | By choice. The app's serverless transcoding is Scaleway-only, like the SFU autoscaler. |
+| **app** The live recorder keeps a recording on its local disk until it publishes it, and runs one recording at a time per pod. | A recorder restart during a live loses that recording; give it a volume (`recorder.persistence`, on by default). | Open. |
+| **app** On first login the home page sometimes calls `/api/events` before the token is attached; after creating an event, the page calls `/api/events/undefined`. | One 401 or 400 in the console; a reload fixes it. | Open, cosmetic. |
 | **app** `dev-tools` in the app repository pins `minio/minio@sha256:14ce…`; that Docker Hub repository no longer exists. | The app's local dev setup cannot pull its storage image. | This template uses SeaweedFS instead. |
-| **No transcoding.** The app (since `@88af2ed`) transcodes through Scaleway Queues and serverless ffmpeg jobs, or not at all; this template runs it with transcoding off (`TRANSCODING_QUEUE_PROVIDER` unset). | Videos play as uploaded: one quality, no adaptive streaming, and only mp4, mov, m4v and webm files are accepted. Lives recorded by the recorder are mp4. | By choice. The app's serverless transcoding is Scaleway-only, like the SFU autoscaler. |
-| **app** The backend image runs as root and listens on the port given by `PORT`. | Pod security "restricted" is not possible yet. | Open. |
+| The frontend image's nginx starts as root (port 80, it writes its settings at start). | It keeps four capabilities (`CHOWN`, `SETUID`, `SETGID`, `NET_BIND_SERVICE`); Pod Security "restricted" is not possible for that pod. | Open. Fix in the app: an unprivileged nginx image on port 8080. |
 
 ## Platform
 
 | Issue | Effect |
 |---|---|
-| ingress-nginx is no longer maintained upstream (retirement announced by Kubernetes SIG Network, best-effort support ended in March 2026). The reference cluster still runs it. | The chart works with any ingress controller (`ingress.className`); it was tested with Traefik. Plan a move to another controller or to the Gateway API. |
-| Talos's default CNI (Flannel) ignores NetworkPolicy. | `networkPolicy.enabled` does nothing there. Use `cni = "none"` in `infra/scaleway/cluster` and install Cilium or Calico. |
-| The reference ingress-nginx runs with `hostNetwork`. | With an enforcing CNI, `networkPolicy.enabled` blocks all site traffic: the controller is seen as the node, not as a pod of its namespace. Use a controller behind a Service before turning policies on. |
-| The reference cluster has one control plane node and no StorageClass. | No HA; the SFU control plane loses its state on restart (`persistence.enabled: false`). |
-| The bundled Keycloak uses the application's database user (its own schema). | One backup covers both, but a compromised Keycloak could read application data. For separate credentials, run Keycloak yourself (`oidc.mode: external`). |
-| **app** The live recorder keeps a recording on its local disk until it publishes it. | A restart during a live loses that recording. The chart gives it a volume (`recorder.persistence`); the reference cluster has no StorageClass, so there it does not survive a restart. |
+| Talos's default CNI (Flannel) ignores NetworkPolicy, and the reference Traefik runs with `hostNetwork` (no cloud load balancer in front of Talos). | On the reference cluster, `networkPolicy.enabled` does nothing. With an enforcing CNI, a `hostNetwork` controller is seen as node traffic, not as a pod of its namespace, so the policies would block the site: put the controller behind a Service or load balancer first. Policies are tested on k3s (`tests/k3d.sh`). |
+| The Talos API endpoint is the first control plane node's address. | With three control plane nodes the cluster survives a node loss, but `kubectl` and Talos need another address if that node is the one lost: put a load balancer or DNS name in front of the API for production. |
+| The bundled PostgreSQL is a single pod. | Fine for small sites with the nightly dump; for production, use a managed or replicated PostgreSQL (`postgresql.mode=external`). |
+| The SFU control plane is a single pod (its room state is one file on a volume). | New lives wait while it restarts; running lives continue on their workers. |
 | MinIO stopped publishing community images. | The Compose file uses SeaweedFS; any S3 service works. |
 
 - **Staging and production share storage access.** Scaleway IAM scopes Object Storage to a project,
   not to a bucket. The per-environment storage keys are separate credentials (revocable and
   auditable separately) but each can read and write every bucket of the project, the other
   environment's included (confirmed on a real account, 2026-10-12). For real isolation, deploy
-  one Scaleway project per environment.
+  one Scaleway project per environment. The same holds for the shared database instance: one
+  instance per environment isolates them fully.
 
 ## Not tested
 
-- WebRTC media through on-demand Scaleway workers (`sfu.mode=scaleway`). Streaming was tested
-  with Compose on one machine (ffmpeg WHIP publisher, browser viewer, 2026-10-12), not with OBS.
+- WebRTC media through on-demand Scaleway workers (`sfu.mode=scaleway`). Live streaming is tested
+  on Compose (`tests/live.sh`), on k3s (`tests/k3d.sh`, worker pods) and on one real machine
+  (`infra/onprem`, OBS over a VPN).
 - `cluster/` and `sfu-support/` against a real Scaleway account. `datastores/` was applied on
-  2026-10-12 (database, 8 buckets, IAM keys, idempotent second plan). `cluster/` stopped at the
-  quota of a brand-new account (`DEV1-M` at 0): new accounts may need a quota increase first.
-- A full recording on Kubernetes: `tests/live.sh` covers it on Compose; on the chart, the recorder's
-  sign-in and video processing are tested separately (k3d has no SFU worker).
+  2026-10-12 before 0.3 added the Keycloak databases. `cluster/` stopped at the quota of a
+  brand-new account (`DEV1-M` at 0): new accounts may need a quota increase first.
+- The 0.3 platform (`infra/scaleway/platform/install.sh`: Traefik, metrics-server, Scaleway CSI,
+  kube-prometheus-stack) has been rendered with each chart's pinned version, not installed on a
+  Talos cluster on Scaleway.
+- The alert rules are rendered and checked by `tests/chart.sh`; they have not fired on a real
+  Prometheus.
 
 ## Pitfalls to avoid in your copy
 

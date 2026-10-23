@@ -13,3 +13,8 @@ talosconfig*
 .env
 secrets-raw*
 sealed-secrets-key*.yaml
+
+# Compose database dumps
+compose/backups/
+# Remote state settings (backend.hcl.example is the template)
+infra/scaleway/backend.hcl

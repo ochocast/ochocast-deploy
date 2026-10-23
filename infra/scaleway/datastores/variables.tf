@@ -53,15 +53,15 @@ variable "bucket_prefix" {
 }
 
 variable "db_node_type" {
-  description = "Managed PostgreSQL node type."
+  description = "Managed PostgreSQL node type. DB-DEV-* types have no SLA: fine for staging only."
   type        = string
-  default     = "DB-DEV-S"
+  default     = "DB-PRO2-XXS"
 }
 
 variable "db_high_availability" {
-  description = "Standby node with automatic failover (doubles the database cost)."
+  description = "Standby node with automatic failover (doubles the database cost). false only for staging."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "db_volume_gb" {
@@ -72,5 +72,5 @@ variable "db_volume_gb" {
 variable "db_backup_retention_days" {
   description = "Daily automatic backups kept this many days. Test a restore at least once."
   type        = number
-  default     = 7
+  default     = 14
 }

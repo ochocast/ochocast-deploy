@@ -10,6 +10,7 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   restartPolicy: Never
+  {{- include "ochocast.podSecurity" (dict "root" .) | nindent 2 }}
   containers:
     - name: smoke
       image: busybox:1.36
@@ -19,5 +20,7 @@ spec:
         - |
           set -e
           wget -q -O- http://{{ include "ochocast.fullname" . }}-frontend/health
-          nc -z -w 5 {{ include "ochocast.fullname" . }}-backend 80
-          echo "frontend and backend answer"
+          wget -q -O- http://{{ include "ochocast.fullname" . }}-backend/api/health
+          echo
+          echo "frontend and backend (with its database) answer"
+      {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 6 }}

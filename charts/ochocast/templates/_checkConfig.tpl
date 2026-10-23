@@ -49,6 +49,24 @@
 {{- fail "sfu.kubernetes: iceUdpPortMin + maxReplicas * udpPortsPerWorker goes past port 65535" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (or (gt (int $v.backend.replicas) 1) $v.backend.autoscaling.enabled) (eq $v.redis.mode "none") -}}
+{{- fail "more than one backend replica needs redis.mode (bundled or external): the chat shares its rooms through Redis" -}}
+{{- end -}}
+{{- if and (eq $v.redis.mode "external") (not $v.redis.external.existingSecret) -}}
+{{- fail "redis.mode=external needs redis.external.existingSecret (a Secret with the Redis URL under \"url\")" -}}
+{{- end -}}
+{{- if and $v.backend.autoscaling.enabled (gt (int $v.backend.autoscaling.minReplicas) (int $v.backend.autoscaling.maxReplicas)) -}}
+{{- fail "backend.autoscaling.minReplicas is above maxReplicas" -}}
+{{- end -}}
+{{- if and (eq $v.oidc.mode "bundled") $v.oidc.bundled.database.host (not $v.oidc.bundled.database.existingSecret) -}}
+{{- fail "oidc.bundled.database.host needs oidc.bundled.database.existingSecret (the Keycloak database user's password)" -}}
+{{- end -}}
+{{- if and (eq $v.postgresql.mode "bundled") $v.postgresql.bundled.backup.enabled (not $v.objectStorage.buckets.backups) -}}
+{{- fail "postgresql.bundled.backup needs objectStorage.buckets.backups (or set postgresql.bundled.backup.enabled=false and back up the database yourself)" -}}
+{{- end -}}
+{{- if and (eq $v.sfu.mode "external") (not $v.sfu.controlToken.existingSecret) -}}
+{{- fail "sfu.mode=external needs sfu.controlToken.existingSecret: a Secret with your control plane's SFU_CONTROL_TOKEN under \"token\"" -}}
+{{- end -}}
 {{- if $v.frontend.autoscaling.enabled -}}
 {{- if gt (int $v.frontend.autoscaling.minReplicas) (int $v.frontend.autoscaling.maxReplicas) -}}
 {{- fail "frontend.autoscaling.minReplicas is above maxReplicas" -}}

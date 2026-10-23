@@ -82,13 +82,22 @@ spec:
       secretName: {{ default (printf "%s-sfu-tls" $fullname) $tls.sfuSecretName }}
   {{- end }}
   rules:
-    # Streamers (WHIP) and viewers reach the control plane here (and, in scaleway mode, the worker VMs).
+    # Only what streamers (WHIP, OBS) and viewers use is public. The internal API (room creation and
+    # keys, topology, recorder discovery, metrics) stays inside the cluster for the backend and the
+    # recorder, and requires the SFU control token anyway. In scaleway mode the worker VMs register
+    # and send heartbeats through here, with that token.
     - host: {{ (include "ochocast.sfuHost" .) | quote }}
       http:
         paths:
-          - path: /
+          {{- $paths := list "/whip" "/viewer" "/stream-status" "/room/viewers" "/health" }}
+          {{- if eq .Values.sfu.mode "scaleway" }}
+          {{- $paths = concat $paths (list "/control/register_sfu" "/control/heartbeat") }}
+          {{- end }}
+          {{- range $paths }}
+          - path: {{ . }}
             pathType: Prefix
             backend:
               service: { name: {{ $fullname }}-sfu-controlplane, port: { name: http } }
+          {{- end }}
 {{- end }}
 {{- end }}

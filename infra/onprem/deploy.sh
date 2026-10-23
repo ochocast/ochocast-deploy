@@ -169,7 +169,15 @@ done
 echo "  buckets ready"
 
 step "Ochocast"
-helm upgrade --install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-onprem.yaml \
+# Installed with chart 0.2 or older: keep its database layout (docs/upgrading.md).
+keep=()
+if k get secret $rel-postgresql >/dev/null 2>&1 && [ -z "$(k get secret $rel-postgresql -o jsonpath='{.data.postgresPassword}')" ]; then
+  keep=(--set postgresql.bundled.superuser=ochocast --set oidc.bundled.database.dedicated=false)
+  echo "  existing database from chart 0.2: layout kept"
+fi
+# OCHOCAST_SIGNUP=true opens self sign-up (read on the first install only; later, the admin console).
+helm upgrade --install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-onprem.yaml ${keep[@]+"${keep[@]}"} \
+  --set oidc.bundled.registrationAllowed="${OCHOCAST_SIGNUP:-false}" \
   --set host="$DOMAIN" \
   --set objectStorage.endpoint="https://s3.$DOMAIN:$HTTPS_PORT" \
   --set sfu.kubernetes.host="sfu.$DOMAIN" \
@@ -189,6 +197,7 @@ Ochocast is running.
 On your computer, trust the CA once (macOS):
   scp $(id -un)@$PUBLIC_IP:$STATE_DIR/ca.crt ~/Downloads/ochocast-ca.crt
   sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ~/Downloads/ochocast-ca.crt
-Then open $base, register, create an event and a track.
+Then open $base and sign in. Accounts: Keycloak admin console (NOTES of "helm status $rel -n $ns"),
+or rerun a first install with OCHOCAST_SIGNUP=true to let people register themselves.
 Check: infra/onprem/smoke.sh   Load the SFU to watch it scale: infra/onprem/load.sh
 EOF

@@ -14,7 +14,12 @@ host=$DOMAIN
 export SMOKE_USER=smoke-$(date +%s)
 tmp=$(mktemp -d)
 pf=
-trap '[ -n "$pf" ] && kill $pf 2>/dev/null; docker rm -f ochocast-smoke-publisher >/dev/null 2>&1; rm -rf "$tmp"' EXIT
+signup=
+# Self sign-up is off by default: the check opens it for its own test user, then restores it.
+kc_pod=$(k get pod -l app.kubernetes.io/component=keycloak -o name | head -1)
+kcadm() { k exec "$kc_pod" -- /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+restore_signup() { [ "$signup" = false ] && kcadm update realms/ochocast -s registrationAllowed=false >/dev/null 2>&1; }
+trap 'restore_signup; [ -n "$pf" ] && kill $pf 2>/dev/null; docker rm -f ochocast-smoke-publisher >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 curl_() { curl -s --cacert "$STATE_DIR/ca.crt" "$@"; }
 api() { curl_ -H "Authorization: Bearer $token" "$base/api/$@"; }
 sql() { k exec statefulset/$rel-postgresql -- psql -U ochocast -d ochocast -Atc "$1" 2>/dev/null | tr -d '[:space:]'; }
@@ -27,6 +32,10 @@ curl_ $base/ | grep -q . && k exec deploy/$rel-frontend -- cat /usr/share/nginx/
   && ok "frontend configured with port $HTTPS_PORT" || echo "  info  could not read the frontend's runtime settings"
 
 echo "[sign-up and API]"
+kcadm config credentials --server http://localhost:8080/auth --realm master --user admin \
+  --password "$(k get secret $rel-keycloak -o jsonpath='{.data.adminPassword}' | base64 -d)" >/dev/null 2>&1
+signup=$(kcadm get realms/ochocast --fields registrationAllowed 2>/dev/null | jq -r '.registrationAllowed')
+[ "$signup" = false ] && kcadm update realms/ochocast -s registrationAllowed=true >/dev/null
 register_token
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/api/users/login)" = 401 ] && ok "API refuses anonymous calls" || bad "anonymous call not refused"
 [ "$(api users/login -o /dev/null -w '%{http_code}')" = 200 ] && ok "API accepts the Keycloak token" || bad "token rejected by the backend"
@@ -49,15 +58,10 @@ else
 fi
 
 echo "[live]"
-docker run --rm -v "$tmp:/out" "$ffmpeg_image" -loglevel error -f lavfi -i testsrc=size=320x180 -frames:v 1 /out/cover.jpg >/dev/null 2>&1
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ) later=$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)
-event=$(api events -F name=Smoke -F description=smoke -F "startDate=$now" -F "endDate=$later" -F 'tags=[]' \
-  -F "miniature=@$tmp/cover.jpg;type=image/jpeg" | jq -r '.id // empty')
-body=$(printf '{"name":"Live smoke","description":"smoke","keywords":[],"speakers":[],"eventId":"%s","startDate":"%s","endDate":"%s"}' "$event" "$now" "$later")
-track=$(api tracks -H 'Content-Type: application/json' -d "$body" | jq -r '.id // empty')
-[ -n "$track" ] && ok "event and track created" || bad "event or track creation"
-key=$(curl_ $sfu_base/room/create -H 'Content-Type: application/json' -d "$(printf '{"room_id":"%s"}' "$track")" | jq -r '.key // empty')
-[ -n "$key" ] && ok "room created on the control plane (public URL)" || bad "room creation: is a worker registered? $(k logs deploy/$rel-sfu-controlplane --tail 3 2>&1)"
+create_event_track
+open_live_room
+[ "$(curl_ -o /dev/null -w '%{http_code}' "$sfu_base/control/topology")" = 404 ] \
+  && ok "SFU internal API not public" || bad "SFU internal API reachable on $sfu_base"
 # The publisher runs on this machine: signalling through a port-forward, media to $PUBLIC_IP as OBS does.
 k port-forward svc/$rel-sfu-controlplane 18090:8090 >/dev/null 2>&1 & pf=$!
 sleep 3
