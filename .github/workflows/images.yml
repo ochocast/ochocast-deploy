@@ -4,8 +4,9 @@ name: images
 # (appVersion) and publishes them as ghcr.io/<this repository>/<name>:<commit>, the chart's
 # defaults. Runs when that commit changes, or by hand. Each image carries an SBOM and build
 # provenance, is signed with Sigstore (keyless, by this workflow's identity) and scanned by Trivy:
-# the job fails on a critical vulnerability that has a fix, and every finding goes to the
-# repository's code scanning alerts. Verify an image:
+# the job fails on a critical vulnerability that has a fix. Every critical and high finding is
+# kept as the run's "trivy-<name>" artifact, and sent to code scanning when the repository has it
+# (public repositories, or private ones with GitHub Advanced Security). Verify an image:
 #   cosign verify ghcr.io/<repository>/<name>:<commit> \
 #     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -20,7 +21,8 @@ permissions:
   contents: read
   packages: write
   id-token: write          # keyless signing
-  security-events: write   # vulnerability reports
+  security-events: write   # vulnerability reports to code scanning
+  actions: read            # required by the code scanning upload
 
 jobs:
   build:
@@ -78,11 +80,6 @@ jobs:
           output: trivy-${{ matrix.name }}.sarif
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-      - uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
-        if: always()
-        with:
-          sarif_file: trivy-${{ matrix.name }}.sarif
-          category: image-${{ matrix.name }}
       - name: Scan (gate on fixable critical vulnerabilities)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -90,3 +87,18 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+      # The report is kept whatever the gate says.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: trivy-${{ matrix.name }}
+          path: trivy-${{ matrix.name }}.sarif
+          if-no-files-found: ignore
+      # Code scanning is unavailable on private repositories without Advanced Security: never let
+      # that fail the job.
+      - uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: trivy-${{ matrix.name }}.sarif
+          category: image-${{ matrix.name }}
