@@ -1,6 +1,6 @@
 # Known issues
 
-What still limits this template, as of chart 0.4 and `ochocast/ochocast@5f0f36c` (2026-11-05).
+What still limits this template, as of chart 0.4 and `ochocast/ochocast@2ecbcba` (2026-11-05).
 Items marked **app** need a change in the application repository. Fixed in 0.3: the SFU's open
 internal API, the single backend replica, the missing health endpoint, hard-coded CORS origins,
 lives cut by scale-down, a chat that trusted whatever identity its messages claimed, root
@@ -12,7 +12,6 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 | Issue | Effect | Status |
 |---|---|---|
 | **app** The migration history cannot build an empty database: `AddChatMessageEditsAndReactions1733676000000` alters `chat_messages`, created by the later `CreateChatMessagesTable1760381861504`; `AlterVideoDurationToFloat1738191953000` alters a column added by `AddDurationToVideo1762900000000`. | A fresh install would crash at its first migration. | Worked around by `db-bootstrap.sh` (schema from the entities, then migrations marked as applied), run by `db-migrate`. Fix in the app: make migrations replayable in timestamp order. |
-| **app** At `5f0f36c` the backend's production build includes `tests/auth/oidc.fixture.ts`, which moves its output to `dist/src/`. | The backend image has no `dist/main.js` or `dist/config/typeorm.config.js`: `db-migrate`, `db-bootstrap` and the image's own command cannot start. | Blocks this version. The fix belongs in ochocast/ochocast#179: add `tests` to `exclude` in `backend/tsconfig.build.json`. Chart 0.4 was tested with that one line added. |
 | **app** The SFU autoscaler only has a Scaleway provider (`sfuServer/cmd/controlplane/main.go` calls `scaleway.New` directly, issue #152). | Elsewhere, no worker VMs on demand. | The chart's `sfu.mode=kubernetes` scales worker pods on CPU instead; workers drain before they stop. |
 | **No transcoding.** The app transcodes through Scaleway Queues and serverless ffmpeg jobs, or not at all; this template runs it with transcoding off (`TRANSCODING_QUEUE_PROVIDER` unset). | Videos play as uploaded: one quality, no adaptive streaming, and only mp4, mov, m4v and webm files are accepted. Recorded segments are mp4. | By choice. The app's serverless transcoding is Scaleway-only, like the SFU autoscaler. |
 | **app** The recorder keeps a recording on its local disk until the backend accepts it, and a file left by a restart is not uploaded when it comes back. | A recorder restart during a live leaves the file on its volume (`recorder.persistence`, on by default) for 24 hours, to recover by hand. | Open. |

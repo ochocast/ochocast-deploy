@@ -5,7 +5,7 @@ type: application
 version: 0.4.0
 # The ochocast/ochocast commit this chart is tested with. It is also the default image tag, the
 # commit .github/workflows/images.yml builds and publishes, and the one CI tests Compose against.
-appVersion: "5f0f36c548f4730bd4a1788e630f339608ffb8f2"
+appVersion: "2ecbcbabb1b482b6c51124057d3252e5e65935e6"
 keywords:
   - ochocast
   - streaming

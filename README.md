@@ -94,9 +94,8 @@ Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up
 To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
 The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
 `tests/compose.sh` and the CI run them against the `ochocast/ochocast` commit in
-[`Chart.yaml`](charts/ochocast/Chart.yaml) (`appVersion`, last checked 2026-11-05, with the one-line build fix in
-[`docs/known-issues.md`](docs/known-issues.md): that commit does not start without it). If a newer
-version fails to build, check out that commit in `../../ochocast` and try again.
+[`Chart.yaml`](charts/ochocast/Chart.yaml) (`appVersion`, last checked 2026-11-05). If a newer version
+fails to build, check out that commit in `../../ochocast` and try again.
 
 ## Quick start (Kubernetes)
 
@@ -155,7 +154,7 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 - **A live, recorded, scripted:** `tests/live.sh` runs Compose with the live add-on, creates an event
   and an armed track, publishes a live over WHIP (ffmpeg), checks the worker's notification started
   the recorder, ends the live, and checks the segment reaches the organizer and plays. Secrets and
-  the public WHIP URL are checked too (2026-11-05, `@5f0f36c` with the same build fix). Wired into CI (`live-e2e`).
+  the public WHIP URL are checked too (2026-11-05, `@2ecbcba`). Wired into CI (`live-e2e`).
 - **On-premises, on 2026-10-19** (`infra/onprem/`, `@88af2ed`, native amd64 on Ubuntu 26.04, k3s
   v1.33.4): `smoke.sh` 15/15 (sign-up, API, browser CORS on S3, a video uploaded in parts and played
   back unchanged, a WHIP live over the public HTTPS URL, both autoscalers reading CPU); a real
@@ -171,8 +170,7 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   keeps its live until it ends, then stops; the nightly dump lands in S3 and restores on an empty
   server (videos and Keycloak users counted); upgrade, restart and network policies as before.
   The chat's authorisation is covered by the backend's unit tests.
-- **Recording flow (0.4), on 2026-11-05** (`tests/k3d.sh` against `@5f0f36c`, images built from source with
-  `tests` excluded from the backend's production build, without which that commit does not start):
+- **Recording flow (0.4), on 2026-11-05** (`tests/k3d.sh` against `@2ecbcba`, images built from source):
   a track armed before its live starts recording through the worker's notification, on the recorder's
   volume; ending the live delivers a segment that plays, with video and audio; the live-event, segment
   and recorder routes refuse calls without their secrets; generated secrets survive an upgrade; the
