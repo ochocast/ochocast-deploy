@@ -5,6 +5,10 @@ fails=0
 ffmpeg_image=jrottenberg/ffmpeg:8.1-alpine@sha256:3ab1c371ad3e734e7a31a3219e6a75120f1106c776b291db1bfc2d20158cd73e
 ok()  { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
+# For long output: "writer | grep -q" stops at the first match, the writer dies of SIGPIPE, and
+# pipefail then reports the match as a failure (renders above 64 KB, docker compose logs). This reads
+# everything first. Takes grep's options and pattern.
+contains() { local input; input=$(cat); grep -q "$@" <<<"$input"; }
 
 # The site and its storage (s3.<host>: the browser uploads video parts there with signed URLs).
 curl_() { curl -s --resolve "$host:80:127.0.0.1" --resolve "s3.$host:80:127.0.0.1" --resolve "sfu.$host:80:127.0.0.1" "$@"; }

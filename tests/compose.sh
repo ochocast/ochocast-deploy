@@ -21,8 +21,8 @@ host=ochocast.localhost base=http://$host
 
 echo "[start]"
 dc up -d --build >"$tmp/up.log" 2>&1 && ok "docker compose up --build" || { bad "compose up"; tail -15 "$tmp/up.log"; exit 1; }
-for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | grep -q "successfully started" && break; sleep 5; done
-dc logs backend 2>&1 | grep -q "successfully started" && ok "backend started" || { bad "backend never started"; dc logs --tail 30 backend; exit 1; }
+for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | contains "successfully started" && break; sleep 5; done
+dc logs backend 2>&1 | contains "successfully started" && ok "backend started" || { bad "backend never started"; dc logs --tail 30 backend; exit 1; }
 [ "$(dc ps -a --status exited --format '{{.Service}}:{{.ExitCode}}' | grep -c ':[1-9]')" = 0 ] \
   && ok "init jobs (db-bootstrap, s3-init) exited 0" || bad "an init job failed"
 

@@ -24,9 +24,9 @@ sql() { dc exec -T postgres psql -U ochocast -d ochocast -Atc "$1" 2>/dev/null |
 
 echo "[start]"
 dc up -d --build >"$tmp/up.log" 2>&1 && ok "docker compose up with the live add-on" || { bad "compose up"; tail -15 "$tmp/up.log"; exit 1; }
-for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | grep -q "successfully started" && break; sleep 5; done
+for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | contains "successfully started" && break; sleep 5; done
 for _ in $(seq 60); do [ "$(curl_ -o /dev/null -w '%{http_code}' $base/auth/realms/ochocast/.well-known/openid-configuration)" = 200 ] && break; sleep 5; done
-for _ in $(seq 30); do dc logs sfu-controlplane 2>&1 | grep -qi 'register' && break; sleep 2; done
+for _ in $(seq 30); do dc logs sfu-controlplane 2>&1 | contains -i 'register' && break; sleep 2; done
 register_token >/dev/null
 [ -n "$token" ] && ok "signed in" || { bad "sign-in"; exit 1; }
 
@@ -35,7 +35,7 @@ for path in /control/topology /control/register_sfu /room/create /room/exists /r
   [ "$(curl_ -o /dev/null -w '%{http_code}' "http://sfu.$host$path")" = 404 ] || bad "$path public on the SFU host"
 done
 ok "internal SFU API not routed from the Internet"
-dc logs sfu-controlplane 2>&1 | grep -q 'Registered SFU: sfu-1' && ok "worker registered with the control token" || bad "worker not registered"
+dc logs sfu-controlplane 2>&1 | contains 'Registered SFU: sfu-1' && ok "worker registered with the control token" || bad "worker not registered"
 [ "$(dc exec -T backend wget -q -O /dev/null --post-data '{}' http://sfu-controlplane:8090/control/register_sfu 2>&1 | grep -c 401)" = 1 ] \
   && ok "control plane refuses a worker without the token" || bad "worker registration open on the Compose network"
 
