@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Live end-to-end test: Compose with the live add-on (sfu.yml). Creates an event and a track, publishes a
-# live into the SFU over WHIP (ffmpeg, inside the Compose network), records it with the live recorder,
-# and checks the recording comes back as a video ready to play.
+# armed track's live into the SFU over WHIP (ffmpeg, inside the Compose network), checks the SFU's
+# notification started the recorder by itself, ends the live and checks the segment reaches the organizer
+# and plays.
 # Usage: tests/live.sh   (needs docker, curl, openssl, jq; ports 80, 443 and 8081 free; ../../ochocast checked out,
 #        or OCHOCAST_SRC=/path/to/ochocast tests/live.sh)
 # Uses a throwaway project and volumes, removed on exit.
@@ -12,7 +13,7 @@ cd "$(dirname "$0")/../compose"
 tmp=$(mktemp -d)
 cp env.example "$tmp/env"
 sed -i.bak "s|^OCHOCAST_SRC=.*|OCHOCAST_SRC=${OCHOCAST_SRC:-../../ochocast}|" "$tmp/env"
-for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY SFU_CONTROL_TOKEN; do
+for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET S3_SECRET_KEY SFU_CONTROL_TOKEN RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET; do
   sed -i.bak "s|^$k=\$|$k=$(openssl rand -hex 24)|" "$tmp/env"
 done
 # Empty SFU_PUBLIC_IP: the worker offers its address on the Compose network, where the publisher and the
@@ -42,9 +43,27 @@ dc logs sfu-controlplane 2>&1 | grep -q 'Registered SFU: sfu-1' && ok "worker re
 echo "[event and track]"
 create_event_track
 
+echo "[recording: armed before the live]"
+recording_routes_closed
+[ "$(dc exec -T backend wget -q -O /dev/null --post-data '{"room_id":"x"}' http://recorder:8080/recording/start 2>&1 | grep -c 401)" = 1 ] \
+  && ok "recorder refuses a call that is not signed" || bad "recorder open on the Compose network"
+arm_track true && ok "track armed by its organizer" || bad "arming refused"
+[ "$(recording_state | jq -r '.state // empty')" = armed_waiting ] && ok "recording waits for the live" || bad "state before the live: $(recording_state)"
+
 echo "[live]"
-# The track is the room: the backend stops a recording by track id.
+# The track is the room: the SFU reports it by track id.
 open_live_room
+# Reopening a live goes through the backend's internal control-plane URL. The URL returned to OBS must
+# still use the public SFU origin, not the Docker service name.
+for _ in $(seq 30); do
+  reopened=$(api "tracks/$track/live-room")
+  [ "$(jq -r '.ready // false' <<<"$reopened")" = true ] && break
+  sleep 2
+done
+case "$(jq -r '.whip_url // empty' <<<"$reopened")" in
+  "http://sfu.$host/whip?"*) ok "reopening returns a public WHIP URL" ;;
+  *) bad "reopening returned a missing or non-public WHIP URL" ;;
+esac
 ! curl_ "http://sfu.$host/room/status?room_id=$track" | grep -q "$key" && ok "room key hidden from anonymous room status" || bad "room key leaked"
 docker run -d --rm --name ochocast-live-publisher --network ochocast-live_default "$ffmpeg_image" -loglevel error -re \
   -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 90 \
@@ -55,19 +74,17 @@ curl_ "http://sfu.$host/stream-status?room_id=$track" | grep -qiE '"(active|live
   && ok "live published over WHIP" || bad "no live in the room: $(curl_ "http://sfu.$host/stream-status?room_id=$track")"
 
 echo "[recording]"
-# sfuUrl is required by the API but unused: the backend asks the control plane where the live is.
-body=$(printf '{"trackId":"%s","roomId":"%s","roomKey":"%s","sfuUrl":"from-control-plane"}' "$track" "$track" "$key")
-code=$(api recordings/start -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "$body")
-[ "$code" = 201 ] && ok "recording started" || bad "recording start refused ($code)"
+wait_recording && ok "the live started the recorder (webhook from the worker, armed flag)" \
+  || bad "not recording: $(recording_state); worker: $(dc logs --tail 5 sfu 2>&1 | grep LIVE-EVENT | tr '
+' ' '); recorder: $(dc logs --tail 5 recorder 2>&1 | tr '
+' ' ')"
 sleep 20
-[ "$(api "recordings/stop/$track" -o /dev/null -w '%{http_code}' -X POST)" = 201 ] && ok "recording stopped" || bad "recording stop refused"
-for _ in $(seq 60); do
-  st=$(sql "select transcoding_status from video_entity where title='Live smoke - Enregistrement Live'")
-  [ -n "$st" ] && [ "$st" != pending ] && break; sleep 3
-done
-[ -n "$st" ] && ok "recording published as a video" || bad "no video from the recording (recorder log: $(dc logs --tail 5 recorder 2>&1 | tr '\n' ' '))"
-[ "$st" = ready ] && ok "recorded video ready to play" || bad "recorded video not ready (status: ${st:-none})"
 docker rm -f ochocast-live-publisher >/dev/null 2>&1
+wait_segments 1 && ok "ending the live delivered a segment to the organizer" \
+  || bad "no segment (recorder log: $(dc logs --tail 5 recorder 2>&1 | tr '
+' ' '))"
+[ -n "${segment:-}" ] && segment_plays 10 && ok "recorded segment plays, with video and audio" || bad "recorded segment not playable"
+[ "$(recording_state | jq -r '.state // empty')" = armed_waiting ] && ok "the recorder stopped with the live; the track stays armed" || bad "state after the live: $(recording_state)"
 
 echo
 [ "$fails" -eq 0 ] && echo "all live tests passed" || { echo "$fails live test(s) failed"; exit 1; }

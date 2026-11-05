@@ -2,6 +2,38 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
+## 0.4.0
+
+Follows the application's new recording flow. Needs `ochocast/ochocast@5f0f36c` or later
+(`appVersion` is that commit of `prod-hardening`, for testing, until ochocast/ochocast#179 merges). That
+commit's backend image does not start yet: see [`docs/known-issues.md`](docs/known-issues.md).
+Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
+
+Recording
+- Armed tracks record by themselves: SFU workers tell the backend when a live starts and stops
+  (`BACKEND_URL`, `SFU_WEBHOOK_SECRET`). Recordings become segments for the organizer.
+- The backend signs its calls to the recorder, and the recorder authenticates its uploads, with
+  `RECORDING_SHARED_SECRET`. The recorder no longer signs in to Keycloak: no `recorder` user and no
+  password grant in new realms.
+- Both secrets are generated, or given by `recorder.sharedSecret.existingSecret` and
+  `sfu.webhookSecret.existingSecret`.
+- `sfu.mode=kubernetes` keeps one shared recorder. `sfu.mode=scaleway` runs a recorder on each worker
+  VM: no recorder pod, and the control plane gets `SFU_RECORDER_IMAGE_TAG`. `infra/scaleway/sfu-support`
+  opens the recorder port to the cluster nodes, and network policies allow it.
+- Worker VMs upload segments through a route of their own, taking 8 GB on ingress-nginx.
+
+Fixes
+- Recordings are written on the recorder's volume (`TMPDIR`): they were going to an `emptyDir`, and
+  the volume was unused. The recorder gets the time to finish its uploads when it stops.
+- Segments reach each backend pod on a scratch disk with a size limit
+  (`backend.recordingUploadSizeLimit`), instead of an unlimited `/tmp`.
+- Compose gives OBS a public WHIP URL when a live room is reopened (`SFU_CONTROL_PLANE_URL`).
+
+Tests
+- `tests/live.sh` and `tests/k3d.sh` arm a track and check the segment reaches the organizer and
+  plays; `tests/k3d.sh` also with network policies on. `tests/chart.sh` covers the settings of both
+  modes and the refused combinations.
+
 ## 0.3.0
 
 Production hardening. Needs the application at `ochocast/ochocast@65eddd5` or later.

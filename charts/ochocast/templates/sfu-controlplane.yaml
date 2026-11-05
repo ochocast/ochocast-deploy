@@ -101,6 +101,20 @@ spec:
             {{- end }}
             - name: STUN_SERVERS
               value: {{ $s.stunServers | quote }}
+            {{- if include "ochocast.recording.enabled" . }}
+            # Copied to each worker VM it creates: the worker tells the backend when a live starts and stops.
+            - name: BACKEND_URL
+              value: {{ include "ochocast.workerBackendUrl" . | quote }}
+            {{- include "ochocast.sfuWebhook.env" . | nindent 12 }}
+            {{- end }}
+            {{- if .Values.recorder.enabled }}
+            # Each worker VM runs a recorder ("<registry>/live-recorder:<tag>") next to its SFU.
+            - name: SFU_RECORDER_IMAGE_TAG
+              value: {{ default (include "ochocast.tag" .) .Values.recorder.image.tag | quote }}
+            - name: SFU_RECORDER_PORT
+              value: {{ $s.recorderPort | quote }}
+            {{- include "ochocast.recording.env" . | nindent 12 }}
+            {{- end }}
             {{- end }}
           readinessProbe:
             httpGet: { path: /health, port: http }

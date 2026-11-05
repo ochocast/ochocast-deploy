@@ -85,12 +85,20 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- include "ochocast.sfuControl.env" . | nindent 12 }}
-            {{- if .Values.recorder.enabled }}
+            {{- /* sfu.mode=scaleway: the control plane names the recorder of the worker carrying each live. */}}
+            {{- if include "ochocast.recorder.inRelease" . }}
             - name: RECORDING_VM_URL
               value: {{ printf "http://%s-recorder:8080" (include "ochocast.fullname" .) | quote }}
             {{- else if .Values.backend.recordingUrl }}
             - name: RECORDING_VM_URL
               value: {{ .Values.backend.recordingUrl | quote }}
+            {{- end }}
+            {{- if include "ochocast.recording.enabled" . }}
+            {{- include "ochocast.recording.env" . | nindent 12 }}
+            {{- include "ochocast.sfuWebhook.env" . | nindent 12 }}
+            # A segment (up to 8 GB) is written here, then streamed to S3 and deleted.
+            - name: RECORDING_UPLOAD_DIR
+              value: /var/tmp/recordings
             {{- end }}
             - name: UPLOAD_CHECKSUM_MODE
               value: {{ .Values.objectStorage.partChecksum | quote }}
@@ -121,6 +129,9 @@ spec:
             {{- toYaml .Values.backend.resources | nindent 12 }}
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            {{- if include "ochocast.recording.enabled" . }}
+            - { name: recording-uploads, mountPath: /var/tmp/recordings }
+            {{- end }}
             {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
       volumes:
         - name: db-scripts
@@ -128,6 +139,11 @@ spec:
             name: {{ include "ochocast.fullname" . }}-db-scripts
         - name: tmp
           emptyDir: {}
+        {{- if include "ochocast.recording.enabled" . }}
+        - name: recording-uploads
+          emptyDir:
+            sizeLimit: {{ .Values.backend.recordingUploadSizeLimit }}
+        {{- end }}
         {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
       {{- include "ochocast.spread" (dict "root" . "component" "backend") | nindent 6 }}
       {{- include "ochocast.scheduling" . | nindent 6 }}

@@ -20,8 +20,14 @@ variable "environment" {
 }
 
 variable "controlplane_source_cidrs" {
-  description = "Public address of every cluster node, as /32 (output ingress_ips of ../cluster). Only they may reach the workers' signaling port. Re-apply when nodes change."
+  description = "Public address of every cluster node, as /32 (output ingress_ips of ../cluster). Only they may reach the workers' signaling and recorder ports. Re-apply when nodes change."
   type        = list(string)
+}
+
+variable "recorder_port" {
+  description = "Must match sfu.scaleway.recorderPort in the chart."
+  type        = number
+  default     = 8083
 }
 
 variable "worker_udp_min_port" {

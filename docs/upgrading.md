@@ -24,6 +24,36 @@ and serves before an old one stops. SFU workers being replaced drain: they finis
 Rolling back: `helm rollback` restores the previous manifests but not the database. If the new
 version migrated the schema, restore the backup taken in step 2 instead (operations, "Backups").
 
+## From chart 0.3 to 0.4
+
+0.4 needs the application at `ochocast/ochocast@5f0f36c` or later, with the backend build fix in
+[`known-issues.md`](known-issues.md): recordings are now started by the
+SFU for armed tracks and stored as segments, and the recorder uses a shared secret instead of Keycloak.
+The old recording API is gone (`/recordings/start`, `/recordings/stop`), so older images do not work
+with this chart, nor newer images with an older one.
+
+| Your release | Add to its values |
+|---|---|
+| Argo CD or `helm template`, recording on | `recorder.sharedSecret.existingSecret` and `sfu.webhookSecret.existingSecret`: sealed Secrets with a random value under `secret` |
+| `sfu.mode: external`, recording on | `sfu.webhookSecret.existingSecret` with the `SFU_WEBHOOK_SECRET` of your workers. Set their `BACKEND_URL` to your site's public URL |
+| `backend.recordingUrl` (a recorder of your own) | `recorder.sharedSecret.existingSecret` with its `RECORDING_SHARED_SECRET` |
+| `sfu.mode: scaleway`, recording on | re-apply `infra/scaleway/sfu-support` first: it opens the recorder port (8083) of the workers to the cluster nodes. Without it, recordings of lives on new workers cannot start |
+
+Other changes you will see:
+
+- With `sfu.mode: scaleway` each worker VM runs its own recorder: the upgrade removes the recorder pod
+  and deletes its volume. Before upgrading, check that no live is being recorded and that the volume
+  holds nothing you need.
+- Worker pods call the backend on the site's public URL: nodes must resolve and trust it. If they
+  cannot, and network policies are off, set `sfu.kubernetes.backendUrl`.
+- `recorder.existingSecret` and the `recorderPassword` key of `oidc.bundled.existingSecret` are no
+  longer read: remove them.
+- New realms have no `recorder` user, and `nest-back` no longer allows the password grant. Existing
+  realms keep both, since the realm file is only read on Keycloak's first start. Nothing uses them
+  now: in the admin console, delete the user and turn off "Direct access grants" on `nest-back`.
+- Each backend pod can use up to 20 GiB of node disk for segments (`backend.recordingUploadSizeLimit`).
+- Tracks are not armed by the upgrade: an organizer arms each track to record its lives.
+
 ## From chart 0.2 to 0.3
 
 0.3 changes how a *new* bundled database is laid out; it does not touch an existing one, so an

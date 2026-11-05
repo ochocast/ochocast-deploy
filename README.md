@@ -93,9 +93,10 @@ docker compose down -v     # delete everything (accounts, videos) to start from 
 Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up -d --build`.
 To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
 The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
-`tests/compose.sh` and the CI run them against `ochocast/ochocast` at commit `88af2ed` (last
-checked 2026-10-16). If a newer version fails to build, run
-`git -C ../../ochocast checkout 88af2ed` and try again.
+`tests/compose.sh` and the CI run them against the `ochocast/ochocast` commit in
+[`Chart.yaml`](charts/ochocast/Chart.yaml) (`appVersion`, last checked 2026-11-05, with the one-line build fix in
+[`docs/known-issues.md`](docs/known-issues.md): that commit does not start without it). If a newer
+version fails to build, check out that commit in `../../ochocast` and try again.
 
 ## Quick start (Kubernetes)
 
@@ -143,18 +144,18 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   room creation). Media streaming was added on 2026-10-12, below.
 - **Chart, scripted on a throwaway k3d cluster:** `tests/k3d.sh` (last run 2026-10-15 against
   `@1af6a8d`, again 2026-10-16 against `@88af2ed`) installs from an empty database with the chart's own Keycloak and the
-  recorder, next to a test S3: `helm test`, sign-up, API call, the recorder's sign-in (token from
-  inside the cluster, accepted by the backend), admin console not public, a video uploaded in parts
+  recorder, next to a test S3: `helm test`, sign-up, API call, admin console not public, a video uploaded in parts
   straight to S3 and played back unchanged, upgrade and restart (database password kept, bootstrap
   skipped), then network policies, which k3s enforces: every pod still works, a second upload works,
   `helm test` passes, and a pod outside the release is refused. Wired into CI (`chart-e2e`).
 - **Compose, scripted:** `tests/compose.sh` repeats the sign-up, token and authenticated API check
-  without a browser, checks the recorder account's sign-in, uploads a video in parts straight to S3
+  without a browser, checks the password grant is off, uploads a video in parts straight to S3
   and plays it back, and checks S3 allows the site's browser uploads (CORS) (last run 2026-10-16
   against `@88af2ed`). Wired into CI (`compose-e2e`).
 - **A live, recorded, scripted:** `tests/live.sh` runs Compose with the live add-on, creates an event
-  and a track, publishes a live over WHIP (ffmpeg), records it with the live recorder, and checks the
-  recording comes back as a video ready to play (2026-10-16, `@88af2ed`). Wired into CI (`live-e2e`).
+  and an armed track, publishes a live over WHIP (ffmpeg), checks the worker's notification started
+  the recorder, ends the live, and checks the segment reaches the organizer and plays. Secrets and
+  the public WHIP URL are checked too (2026-11-05, `@5f0f36c` with the same build fix). Wired into CI (`live-e2e`).
 - **On-premises, on 2026-10-19** (`infra/onprem/`, `@88af2ed`, native amd64 on Ubuntu 26.04, k3s
   v1.33.4): `smoke.sh` 15/15 (sign-up, API, browser CORS on S3, a video uploaded in parts and played
   back unchanged, a WHIP live over the public HTTPS URL, both autoscalers reading CPU); a real
@@ -170,6 +171,13 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   keeps its live until it ends, then stops; the nightly dump lands in S3 and restores on an empty
   server (videos and Keycloak users counted); upgrade, restart and network policies as before.
   The chat's authorisation is covered by the backend's unit tests.
+- **Recording flow (0.4), on 2026-11-05** (`tests/k3d.sh` against `@5f0f36c`, images built from source with
+  `tests` excluded from the backend's production build, without which that commit does not start):
+  a track armed before its live starts recording through the worker's notification, on the recorder's
+  volume; ending the live delivers a segment that plays, with video and audio; the live-event, segment
+  and recorder routes refuse calls without their secrets; generated secrets survive an upgrade; the
+  same recording works with network policies on, the worker coming in through the ingress. One node:
+  policies between nodes, and `sfu.mode=scaleway`, are rendered and checked, not run.
 - **Chart contract:** `tests/chart.sh` renders every example and both GitOps environments, checks
   the on-premises mode, the hardening (closed SFU routes, token everywhere, no capability, no
   privileged pod, backups, separate database users, sign-up off, health probes, disruption budgets,
@@ -209,7 +217,7 @@ SECURITY.md          Reporting a vulnerability, verifying images
 tests/chart.sh       Chart contract tests (needs helm)
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
-tests/live.sh        A live published, recorded and published back as a video, on Compose (needs docker, jq)
+tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
 infra/**/tests/      Terraform tests with mocked providers (OpenTofu 1.8+): `tofu init && tofu test` in the module
 ```
 

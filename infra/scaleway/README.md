@@ -51,8 +51,8 @@ to `backend.hcl`, and run every `tofu init` below as
    which can create and delete every Instance in that project, cluster nodes included if you
    reuse the cluster's project. The outputs fill the `sfu-controlplane` Secret
    (`scw_access_key`, `scw_secret_key`, `scw_default_project_id`, `turn_*`). The control plane
-   reaches the workers from the public IP of whichever node runs it, so every node address is
-   allowed. Re-apply after adding or replacing nodes.
+   and the backend reach the workers (signalling, and the recorder on each one) from the public IP of
+   whichever node runs them, so every node address is allowed. Re-apply after adding or replacing nodes.
 5. **Platform.** `ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml CSI_SCW_ACCESS_KEY=...
    CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 platform/install.sh` (the CSI key: an
    IAM application with the Instances and Block Storage permission sets on the cluster's project).
@@ -60,7 +60,7 @@ to `backend.hcl`, and run every `tofu init` below as
    `platform/monitoring-values.yaml`.
 6. **Keycloak.** Nothing to install: the chart runs one Keycloak per environment
    (`oidc.mode: bundled`, its own users), on `<host>/auth`, with the realm imported. Its client
-   secret and its `admin`/`recorder` passwords come from two Secrets you seal in step 7
+   secret and its `admin` password come from two Secrets you seal in step 7
    (`ochocast-oidc`, `ochocast-keycloak`). To use one Keycloak for both environments instead, set
    `oidc.mode: external` and import `compose/keycloak/ochocast-realm.json` there.
 7. **Secrets.** Seal the Secrets listed in `../../docs/operations.md` into

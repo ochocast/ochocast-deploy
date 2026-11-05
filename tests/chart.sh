@@ -26,7 +26,7 @@ grep -q 'kind: NetworkPolicy' <<<"$out" && ok "network policies rendered when en
 grep -q 'name: t-ochocast-within-release' <<<"$out" \
   && ok "network policies let the release's pods (and helm test) talk to each other" || bad "no within-release policy"
 n=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=bundled --set nodeSelector.pool=x | grep -c 'pool: x')
-[ "$n" = 7 ] && ok "nodeSelector reaches all 7 workloads (with the backup job)" || bad "nodeSelector reaches $n of 7 workloads"
+[ "$n" = 6 ] && ok "nodeSelector reaches all 6 workloads (with the backup job)" || bad "nodeSelector reaches $n of 6 workloads"
 helm template t . -f examples/values-minimal.yaml | grep -q 'proxy-body-size: 16m' \
   && ok "upload thumbnails and subtitles allowed by default" || bad "default ingress refuses bodies over 1 MB"
 helm template t . -f examples/values-scaleway.yaml --set ingress.tls.sfuSecretName=sfu-cert | grep -q 'secretName: sfu-cert' \
@@ -49,13 +49,72 @@ grep -q 'path: /auth/realms/ochocast$' <<<"$out" && ! grep -qE 'path: /auth(/adm
 grep -A1 'name: AUTH_SERVER_URL' <<<"$out" | grep -q 'value: "https://live.example.org/auth"' \
   && ok "backend uses the bundled Keycloak's public URL" || bad "backend AUTH_SERVER_URL"
 [ "$(grep -A2 '^kind: Secret' <<<"$out" | grep -cE '^  name: t-ochocast-(oidc|keycloak)$')" = 2 ] && ok "client and admin secrets generated" || bad "generated secrets missing"
-out=$(helm template t . -f examples/values-scaleway.yaml)
-grep -A1 'name: RECORDING_VM_URL' <<<"$out" | grep -q 'value: "http://t-ochocast-recorder:8080"' \
+grep -q 'recorder\|directAccessGrantsEnabled": true' files/ochocast-realm.json \
+  && bad "realm still has a recorder user or the password grant" || ok "no recorder user and no password grant in the realm"
+out=$(helm template t . -f examples/values-onprem.yaml)
+grep -q 'KC_RECORDER_PASSWORD\|recorderPassword' <<<"$out" && bad "Keycloak still given a recorder password" || ok "Keycloak has no recorder password"
+
+echo "[recording: one shared recorder, sfu.mode=kubernetes]"
+workload() { awk -v k="$2" -v n="$3" 'BEGIN{RS="\n---\n"} $0 ~ "(^|\n)kind: "k"\n" && $0 ~ "\n  name: "n"\n"' <<<"$1"; }
+envs() { grep -E '^ *- name: [A-Z_]+|^ *- \{ name: [A-Z_]+' <<<"$1" | sed -E 's/.*name: ([A-Z_]+).*/\1/' | sort -u; }
+rec=$(workload "$out" Deployment t-ochocast-recorder); be=$(workload "$out" Deployment t-ochocast-backend)
+worker=$(workload "$out" StatefulSet t-ochocast-sfu-worker); cp=$(workload "$out" Deployment t-ochocast-sfu-controlplane)
+for e in RECORDING_SHARED_SECRET BACKEND_PUBLIC_URL CONTROL_PLANE_URL SFU_CONTROL_TOKEN TMPDIR; do
+  envs "$rec" | grep -qx "$e" && ok "recorder has $e" || bad "recorder lacks $e"
+done
+envs "$rec" | grep -E 'KEYCLOAK|RECORDING_USER|RECORDER_SFU_URL' && bad "recorder keeps Keycloak settings or a fixed SFU" || ok "recorder has no Keycloak settings and no RECORDER_SFU_URL"
+grep -A1 'name: BACKEND_PUBLIC_URL' <<<"$rec" | grep -q 'value: "http://t-ochocast-backend"' && ok "recorder uploads inside the cluster" || bad "recorder BACKEND_PUBLIC_URL"
+grep -A1 'name: TMPDIR' <<<"$rec" | grep -q 'value: /var/recordings' && grep -q 'mountPath: /var/recordings' <<<"$rec" \
+  && ok "recordings are written on the recorder's volume" || bad "recordings outside the recorder's volume"
+grep -q 'terminationGracePeriodSeconds: 630' <<<"$rec" && ok "recorder gets the time to finish its uploads" || bad "recorder killed during its uploads"
+for e in RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET RECORDING_UPLOAD_DIR RECORDING_VM_URL; do
+  envs "$be" | grep -qx "$e" && ok "backend has $e" || bad "backend lacks $e"
+done
+grep -A1 'name: RECORDING_VM_URL' <<<"$be" | grep -q 'value: "http://t-ochocast-recorder:8080"' \
   && ok "backend calls the release's recorder" || bad "RECORDING_VM_URL not set to the recorder"
+grep -q 'sizeLimit: 20Gi' <<<"$be" && grep -q 'mountPath: /var/tmp/recordings' <<<"$be" && grep -A1 'name: RECORDING_UPLOAD_DIR' <<<"$be" | grep -q 'value: /var/tmp/recordings' \
+  && ok "segments land on their own sized scratch disk (the root filesystem is read-only)" || bad "no scratch disk for segments"
+for e in SFU_WEBHOOK_SECRET BACKEND_URL; do envs "$worker" | grep -qx "$e" && ok "workers have $e" || bad "workers lack $e"; done
+envs "$worker" | grep -qx RECORDING_SHARED_SECRET && bad "workers given the recording secret" || ok "workers do not get the recording secret"
+grep -A1 'name: BACKEND_URL' <<<"$worker" | grep -q 'value: "https://ochocast.192.0.2.10.nip.io:8443"' \
+  && ok "workers reach the backend on the public URL, through the ingress" || bad "workers' BACKEND_URL"
+envs "$cp" | grep -E 'SFU_RECORDER_IMAGE_TAG|RECORDING_SHARED_SECRET|BACKEND_URL|SFU_WEBHOOK_SECRET' && bad "control plane has worker VM settings in kubernetes mode" || ok "control plane needs no recording settings in kubernetes mode"
+grep -q 'name: t-ochocast-recording$' <<<"$out" && grep -q 'name: t-ochocast-sfu-webhook$' <<<"$out" && ok "recording and webhook secrets generated" || bad "recording or webhook Secret missing"
+helm template t . -f examples/values-onprem.yaml --set sfu.kubernetes.backendUrl=http://t-ochocast-backend.ns.svc | grep -A1 'name: BACKEND_URL' | grep -q 'value: "http://t-ochocast-backend.ns.svc"' \
+  && ok "the workers' backend URL can be set" || bad "sfu.kubernetes.backendUrl ignored"
+
+echo "[recording: a recorder on each worker, sfu.mode=scaleway]"
+out=$(helm template t . -f examples/values-scaleway.yaml)
+cp=$(workload "$out" Deployment t-ochocast-sfu-controlplane); be=$(workload "$out" Deployment t-ochocast-backend)
+for e in SFU_RECORDER_IMAGE_TAG SFU_RECORDER_PORT RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET BACKEND_URL; do
+  envs "$cp" | grep -qx "$e" && ok "control plane has $e" || bad "control plane lacks $e"
+done
+grep -A1 'name: BACKEND_URL' <<<"$cp" | grep -q 'value: "https://live.example.org"' && ok "worker VMs reach the backend on the public URL" || bad "control plane BACKEND_URL"
+grep -A1 'name: SFU_RECORDER_IMAGE_TAG' <<<"$cp" | grep -q 'value: "sha-0123456789ab"' && ok "worker recorders use the release's image tag" || bad "SFU_RECORDER_IMAGE_TAG"
+workload "$out" Deployment t-ochocast-recorder | grep -q . && bad "shared recorder pod rendered in scaleway mode" || ok "no shared recorder pod in scaleway mode"
+grep -q 'name: t-ochocast-recorder$' <<<"$out" && bad "recorder objects rendered in scaleway mode" || ok "no recorder volume or Service in scaleway mode"
+envs "$be" | grep -qx RECORDING_VM_URL && bad "backend has a fixed recorder in scaleway mode" || ok "the control plane names each live's recorder"
+for e in RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET RECORDING_UPLOAD_DIR; do envs "$be" | grep -qx "$e" && ok "backend has $e" || bad "backend lacks $e"; done
+seg=$(workload "$out" Ingress t-ochocast-recording-segments)
+grep -q 'path: /api/recordings/segments' <<<"$seg" && grep -q 'proxy-body-size: 8200m' <<<"$seg" && grep -q 'proxy-request-buffering: "off"' <<<"$seg" && ! grep -q 'cert-manager.io' <<<"$seg" \
+  && ok "worker VMs can upload 8 GB segments through the ingress, on that route only" || bad "segment route missing or too small"
+workload "$out" Ingress t-ochocast | grep -q 'proxy-body-size: 16m' && ok "the rest of the API keeps its body limit" || bad "API body limit changed"
+out=$(helm template t . -f examples/values-scaleway.yaml --set networkPolicy.enabled=true)
+grep -q 'port: 8083' <<<"$out" && grep -q 'port: 8090 }' <<<"$out" && ok "network policies let the backend and control plane reach worker VMs" || bad "worker VM ports blocked by the policies"
+out=$(helm template t . -f examples/values-scaleway.yaml --set recorder.enabled=false)
+envs "$(workload "$out" Deployment t-ochocast-sfu-controlplane)" | grep -E 'SFU_RECORDER_IMAGE_TAG|RECORDING_SHARED_SECRET|BACKEND_URL|SFU_WEBHOOK_SECRET' && bad "recording settings without a recorder" || ok "no recording settings without a recorder"
+grep -q 'name: t-ochocast-recording$\|recording-segments\|recording-uploads' <<<"$out" && bad "recording objects without a recorder" || ok "no recording Secret, route or scratch disk without a recorder"
+out=$(helm template t . -f examples/values-external.yaml)
+envs "$(workload "$out" Deployment t-ochocast-backend)" | grep -qx SFU_WEBHOOK_SECRET && grep -q 'name: sfu-webhook' <<<"$out" && grep -q 'name: recording-shared' <<<"$out" \
+  && ok "external SFU and recorder use the Secrets given" || bad "external recording Secrets"
 
 app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' Chart.yaml)
-n=$(helm template t . -f examples/values-scaleway.yaml --set image.tag= --set image.registry=r.example | grep -oE "image: \"r.example/[a-z-]+:$app\"|value: \"$app\"" | sort -u | wc -l | tr -d ' ')
-[ "$n" = 5 ] && ok "default image tag is the tested app version ($app)" || bad "default tag reaches $n of 5 images"
+out=$(helm template t . -f examples/values-scaleway.yaml --set image.tag= --set image.registry=r.example)
+n=$(grep -oE "image: \"r.example/[a-z-]+:$app\"" <<<"$out" | sort -u | wc -l | tr -d ' ')
+[ "$n" = 3 ] && grep -A1 'name: SFU_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" && grep -A1 'name: SFU_RECORDER_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" \
+  && ok "default image tag is the tested app version ($app), worker VMs included" || bad "default tag reaches $n of 3 images, or not the worker VMs"
+n=$(helm template t . -f examples/values-onprem.yaml --set image.tag= --set image.registry=r.example | grep -oE "image: \"r.example/[a-z-]+:$app\"" | sort -u | wc -l | tr -d ' ')
+[ "$n" = 5 ] && ok "default tag reaches all 5 images in kubernetes mode" || bad "default tag reaches $n of 5 images in kubernetes mode"
 
 echo "[on-premises: SFU workers in the cluster, public port, private CA]"
 out=$(helm template t . -f examples/values-onprem.yaml)
@@ -74,7 +133,7 @@ grep -A1 'name: AUTH_SERVER_URL' <<<"$out" | grep -q 'value: "https://ochocast.1
   && ok "public port written in the Keycloak URLs" || bad "public port missing from Keycloak URLs"
 grep -A1 'name: REACT_APP_SFU_CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "https://sfu.ochocast.192.0.2.10.nip.io:8443"' \
   && ok "SFU control plane URL has the public port" || bad "SFU URL"
-[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 3 ] && ok "backend, recorder and backup job trust the private CA" || bad "private CA not trusted"
+[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 4 ] && ok "backend, recorder, SFU workers and backup job trust the private CA" || bad "private CA not trusted"
 helm template t . -f examples/values-minimal.yaml | grep -q 'NODE_EXTRA_CA_CERTS\|kind: HorizontalPodAutoscaler' \
   && bad "CA or autoscaler rendered without being asked" || ok "no CA and no autoscaler by default"
 helm template t . -f examples/values-onprem.yaml --set networkPolicy.enabled=true | grep -q 'name: t-ochocast-sfu-workers$' \
@@ -155,7 +214,12 @@ refuse "oidc.mode=external needs"     --set oidc.mode=external
 refuse "keep oidc.frontendClientId"    --set oidc.frontendClientId=web
 refuse "recorder.enabled needs live"   --set recorder.enabled=true
 refuse "partChecksum"                  --set objectStorage.partChecksum=md5
-refuse "needs recorder.existingSecret" -f examples/values-external.yaml --set recorder.enabled=true
+refuse "backend.recordingUrl needs live" --set backend.recordingUrl=http://recorder.example.org:8080
+refuse "needs sfu.webhookSecret.existingSecret" --set sfu.mode=external --set sfu.external.url=https://sfu.example.org --set sfu.controlToken.existingSecret=c --set recorder.enabled=true
+refuse "needs recorder.sharedSecret.existingSecret" --set sfu.mode=external --set sfu.external.url=https://sfu.example.org --set sfu.controlToken.existingSecret=c --set sfu.webhookSecret.existingSecret=w --set backend.recordingUrl=http://recorder.example.org:8080
+refuse "needs ingress.tls.enabled"     -f examples/values-scaleway.yaml --set ingress.tls.enabled=false
+refuse "at least 8Gi"                  -f examples/values-onprem.yaml --set backend.recordingUploadSizeLimit=4Gi
+refuse "does not match pattern"        -f examples/values-onprem.yaml --set backend.recordingUploadSizeLimit=20G
 refuse "sfu.mode=external needs"       --set sfu.mode=external
 refuse "sfu.mode=scaleway needs"       --set sfu.mode=scaleway
 refuse "sfu"                           --set sfu.mode=janus

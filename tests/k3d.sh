@@ -4,7 +4,7 @@
 # shape: two backend replicas sharing the chat through Redis, a two-pod Keycloak cluster, the SFU
 # control plane and its autoscaled workers in the cluster, the recorder, every pod hardened.
 # Registers a user, calls the API, checks the SFU's internal API is closed, publishes a live over
-# WHIP and records it, drains an SFU worker, backs the database up to S3 and restores the dump,
+# WHIP on an armed track (the worker's notification starts the recorder), drains an SFU worker, backs the database up to S3 and restores the dump,
 # upgrades and restarts, then turns the network policies on.
 # Usage: tests/k3d.sh   (needs k3d, kubectl, helm, docker, curl, openssl, jq; host port 80 free)
 #        LOCAL_IMAGES=1 tests/k3d.sh uses ochocast-{frontend,backend,sfu-controlplane,sfu,live-recorder}:local
@@ -142,18 +142,14 @@ echo "[video]"
 make_test_video
 [ "$(upload)" = ready ] && ok "video uploaded in parts to S3 and played back unchanged" || bad "video upload or playback failed"
 
-echo "[recorder sign-in]"
-# Asked inside the cluster as the recorder does; the token must carry the public issuer and pass the backend.
-rec=$(k exec deploy/$rel-recorder -- wget -qO- --post-data "grant_type=password&client_id=nest-back&client_secret=$(secret $rel-oidc clientSecret)&username=recorder&password=$(secret $rel-keycloak recorderPassword)" \
-  http://$rel-keycloak:8080/auth/realms/ochocast/protocol/openid-connect/token 2>/dev/null | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
-[ -n "$rec" ] && ok "recorder account gets a token from the bundled Keycloak" || bad "recorder sign-in refused"
-python3 -c 'import base64,json,sys; p=sys.argv[1].split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))["iss"])' "$rec" 2>/dev/null \
-  | grep -qx "$base/auth/realms/ochocast" && ok "its token carries the public issuer" || bad "recorder token issuer"
-[ "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $rec" $base/api/users/login)" = 200 ] \
-  && ok "backend accepts the recorder's token" || bad "backend refuses the recorder's token"
-
 echo "[live: WHIP publish, recording]"
 create_event_track
+recording_routes_closed
+# A function: inside "$( )" bash 3.2 brace-expands the JavaScript object.
+recorder_unsigned() { k exec deploy/$rel-backend -c backend -- node -e "fetch('http://$rel-recorder:8080/recording/start',{method:'POST',body:'{}'}).then(r=>console.log(r.status))" 2>/dev/null; }
+[ "$(recorder_unsigned)" = 401 ] \
+  && ok "recorder refuses a call that is not signed" || bad "recorder open inside the cluster"
+arm_track true && ok "track armed by its organizer" || bad "arming refused"
 open_live_room
 anon=$(curl_ "http://sfu.$host/room/status?room_id=$track")
 ! grep -q "$key" <<<"$anon" && ok "room key hidden from anonymous room status" || bad "room key leaked: $anon"
@@ -166,16 +162,26 @@ live() { curl_ "http://sfu.$host/stream-status?room_id=$track" | grep -qiE '"(ac
 for _ in $(seq 60); do live && break; sleep 2; done
 live && ok "live published over WHIP to a worker in the cluster ($host_ip)" || bad "no live: $(curl_ "http://sfu.$host/stream-status?room_id=$track"); $(k logs publisher 2>&1 | tail -2)"
 renew_token
-body=$(printf '{"trackId":"%s","roomId":"%s","roomKey":"%s","sfuUrl":"from-control-plane"}' "$track" "$track" "$key")
-code=$(api recordings/start -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "$body")
-[ "$code" = 201 ] && ok "recording started" || bad "recording start refused ($code)"
+wait_recording && ok "the live started the recorder (webhook from the worker, armed flag)" \
+  || bad "not recording: $(recording_state); worker: $(k logs $rel-sfu-worker-0 --tail 20 2>&1 | grep LIVE-EVENT | tr '
+' ' '); recorder: $(k logs deploy/$rel-recorder --tail 3 2>&1 | tr '
+' ' ')"
+k exec deploy/$rel-recorder -- sh -c 'ls /var/recordings/recording-*.mp4' >/dev/null 2>&1 \
+  && ok "the recording in progress is on the recorder's volume" || bad "recording not on the recorder's volume"
 sleep 20
-[ "$(api "recordings/stop/$track" -o /dev/null -w '%{http_code}' -X POST)" = 201 ] && ok "recording stopped" || bad "recording stop refused"
-for _ in $(seq 60); do
-  st=$(k exec statefulset/$rel-postgresql -- psql -U postgres -d ochocast -Atc "select transcoding_status from video_entity where title like 'Live smoke%'" 2>/dev/null | tr -d '[:space:]')
-  [ -n "$st" ] && [ "$st" != pending ] && break; sleep 3
-done
-[ "$st" = ready ] && ok "recorded live published as a video" || bad "recording not published (status ${st:-none}; recorder: $(k logs deploy/$rel-recorder --tail 3 2>&1 | tr '\n' ' '))"
+k delete pod publisher --wait=true >/dev/null
+wait_segments 1 && ok "ending the live delivered a segment to the organizer" \
+  || bad "no segment (recorder: $(k logs deploy/$rel-recorder --tail 3 2>&1 | tr '
+' ' '); backend: $(k logs deploy/$rel-backend -c backend --tail 3 2>&1 | tr '
+' ' '))"
+[ -n "${segment:-}" ] && segment_plays 10 && ok "recorded segment plays, with video and audio" || bad "recorded segment not playable"
+arm_track false && ok "track disarmed" || bad "disarming refused"
+# A live for the drain below.
+k run publisher --image="$ffmpeg_image" --restart=Never --command -- ffmpeg -loglevel error -re \
+  -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 600 \
+  -c:v libx264 -profile:v baseline -tune zerolatency -pix_fmt yuv420p -g 30 -c:a libopus -ar 48000 -ac 2 \
+  -f whip "http://$rel-sfu-controlplane:8090/whip?room_id=$track&key=$key" >/dev/null
+for _ in $(seq 60); do live && break; sleep 2; done
 
 echo "[SFU worker drain]"
 k delete pod $rel-sfu-worker-0 --wait=false >/dev/null
@@ -191,6 +197,10 @@ k rollout status statefulset/$rel-sfu-worker --timeout=3m >/dev/null 2>&1 \
   && ok "worker stopped once its live ended, and came back" || bad "worker did not stop after its live"
 
 echo "[backup and restore]"
+count() { k exec "$1" -- psql -U postgres -d "$2" -Atc "select count(*) from $3" 2>/dev/null | tr -d '[:space:]'; }
+src_videos=$(count statefulset/$rel-postgresql ochocast video_entity)
+src_recordings=$(count statefulset/$rel-postgresql ochocast recording_entity)
+src_users=$(count statefulset/$rel-postgresql keycloak user_entity)
 k create job --from=cronjob/$rel-postgresql-backup backup-now >/dev/null
 k wait --for=condition=complete job/backup-now --timeout=5m >/dev/null 2>&1 && ok "backup job completed" || bad "backup job: $(k logs job/backup-now --all-containers 2>&1 | tail -3)"
 dump=$(k logs job/backup-now -c upload 2>/dev/null | grep -o 'ochocast-[0-9TZ]*\.sql\.gz' | tail -1)
@@ -199,19 +209,22 @@ k run restore --image="$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' charts/och
 k wait --for=condition=ready pod/restore --timeout=3m >/dev/null 2>&1; sleep 5
 k exec deploy/s3 -- wget -qO- "http://127.0.0.1:8888/buckets/ochocast-backups/postgresql/$dump" 2>/dev/null \
   | k exec -i restore -- sh -c 'gunzip | psql -q -U postgres >/dev/null 2>&1'
-n=$(k exec restore -- psql -U postgres -d ochocast -Atc "select count(*) from video_entity" 2>/dev/null | tr -d '[:space:]')
-users=$(k exec restore -- psql -U postgres -d keycloak -Atc "select count(*) from user_entity" 2>/dev/null | tr -d '[:space:]')
-[ "${n:-0}" -ge 2 ] && [ "${users:-0}" -ge 2 ] && ok "dump restores on an empty server: $n videos, $users Keycloak users" \
-  || bad "restore incomplete (videos ${n:-none}, users ${users:-none})"
+n=$(count restore ochocast video_entity); r=$(count restore ochocast recording_entity); users=$(count restore keycloak user_entity)
+[ "${src_videos:-0}" -ge 1 ] && [ "${src_recordings:-0}" -ge 1 ] && [ "${src_users:-0}" -ge 1 ] \
+  && [ "$n" = "$src_videos" ] && [ "$r" = "$src_recordings" ] && [ "$users" = "$src_users" ] \
+  && ok "dump restores on an empty server: $n videos, $r recordings, $users Keycloak users" \
+  || bad "restore incomplete (videos ${n:-none}/$src_videos, recordings ${r:-none}/$src_recordings, users ${users:-none}/$src_users)"
 k delete pod restore --wait=false >/dev/null
 
 echo "[upgrade + restart]"
 renew_token
-pw=$(secret $rel-postgresql password)
+pw=$(secret $rel-postgresql password); rec_secret=$(secret $rel-recording secret); hook_secret=$(secret $rel-sfu-webhook secret)
 helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --timeout 5m >/dev/null 2>&1 \
   && k rollout restart deploy/$rel-backend >/dev/null && k rollout status deploy/$rel-backend --timeout=5m >/dev/null \
   && ok "helm upgrade and backend restart" || bad "upgrade or restart"
 [ "$(secret $rel-postgresql password)" = "$pw" ] && ok "generated database password kept" || bad "database password changed"
+[ -n "$rec_secret" ] && [ -n "$hook_secret" ] && [ "$(secret $rel-recording secret)" = "$rec_secret" ] && [ "$(secret $rel-sfu-webhook secret)" = "$hook_secret" ] \
+  && ok "generated recording and webhook secrets kept" || bad "recording or webhook secret changed"
 newest=$(k get pod -l app.kubernetes.io/instance=$rel,app.kubernetes.io/component=backend --sort-by=.metadata.creationTimestamp -o name | tail -1)
 migrate_log=$(k logs "$newest" -c db-migrate 2>&1)
 grep -q "already initialised" <<<"$migrate_log" && ok "bootstrap skipped on a used database" \
@@ -232,6 +245,20 @@ helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test passes the default-deny p
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "ingress controller still reaches the frontend" || bad "frontend blocked"
 renew_token
 [ "$(upload)" = ready ] && ok "video upload works with policies on (backend to S3)" || bad "video upload blocked by the policies"
+# The worker uses the node's network: it reaches the backend through the ingress, as policies allow.
+renew_token
+arm_track true && ok "track armed again" || bad "arming refused with policies on"
+open_live_room
+k delete pod publisher --ignore-not-found --wait=true >/dev/null
+k run publisher --image="$ffmpeg_image" --restart=Never --command -- ffmpeg -loglevel error -re \
+  -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 600 \
+  -c:v libx264 -profile:v baseline -tune zerolatency -pix_fmt yuv420p -g 30 -c:a libopus -ar 48000 -ac 2 \
+  -f whip "http://$rel-sfu-controlplane:8090/whip?room_id=$track&key=$key" >/dev/null
+wait_recording && ok "with policies on, the live started the recorder (worker to backend through the ingress)" \
+  || bad "not recording with policies on: $(recording_state); worker: $(k logs $rel-sfu-worker-0 --tail 20 2>&1 | grep LIVE-EVENT | tr '\n' ' ')"
+sleep 15
+k delete pod publisher --wait=true >/dev/null
+wait_segments 2 && segment_plays 5 && ok "with policies on, the segment reaches the organizer and plays" || bad "no second segment with policies on"
 k delete job backup-now >/dev/null
 k create job --from=cronjob/$rel-postgresql-backup backup-policies >/dev/null
 k wait --for=condition=complete job/backup-policies --timeout=5m >/dev/null 2>&1 && ok "backup works with policies on" || bad "backup blocked by the policies"

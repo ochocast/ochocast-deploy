@@ -117,3 +117,58 @@ open_live_room() {
   [ "$(curl_ -o /dev/null -w '%{http_code}' -X POST "$base/api/tracks/$track/live-room")" = 401 ] \
     && ok "anonymous users cannot open a live room" || bad "live room opened anonymously"
 }
+
+# Arms (true) or disarms (false) the track, as its organizer does: its lives are then recorded by themselves.
+arm_track() { # arm_track true|false
+  local armed
+  armed=$(api "recordings/track/$track/armed" -X PUT -H 'Content-Type: application/json' -d "$(printf '{"armed":%s}' "$1")" | jq -r '.recordingArmed')
+  [ "$armed" = "$1" ]
+}
+
+# What the organizer sees: disabled, armed_waiting, recording or error.
+recording_state() { api "recordings/track/$track/status"; }
+
+# True once the SFU's "live started" notification made the backend start the recorder.
+wait_recording() {
+  local _
+  for _ in $(seq 40); do
+    [ "$(recording_state | jq -r '.state // empty')" = recording ] && return 0
+    sleep 3
+  done
+  return 1
+}
+
+# Waits for the track to have <n> recording segments, renewing the token meanwhile. Sets $segment to the newest.
+wait_segments() { # wait_segments <n>
+  local _ list
+  segment=
+  for _ in $(seq 60); do
+    renew_token
+    list=$(api "recordings/track/$track")
+    if [ "$(jq -r 'if type == "array" then length else 0 end' <<<"$list")" -ge "$1" ]; then
+      segment=$(jq -r 'sort_by(.createdAt) | last | .id' <<<"$list")
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+# Downloads $segment through its media URL: true when it is a playable MP4 of at least <seconds> with video and audio.
+segment_plays() { # segment_plays <seconds>
+  local url probe duration
+  url=$(api "recordings/$segment/media" | jq -r '.url // empty')
+  [ -n "$url" ] && curl_ -o "$tmp/segment.mp4" "$url" || return 1
+  probe=$(docker run --rm --entrypoint ffprobe -v "$tmp:/out" "$ffmpeg_image" -v error -show_entries stream=codec_type:format=duration -of json /out/segment.mp4 2>/dev/null) || return 1
+  duration=$(jq -r '.format.duration // 0 | tonumber | floor' <<<"$probe")
+  [ "$duration" -ge "$1" ] && jq -e '[.streams[].codec_type] | contains(["video","audio"])' <<<"$probe" >/dev/null
+}
+
+# The recording routes are public (the workers of sfu.mode=scaleway use them) but need their secrets.
+recording_routes_closed() {
+  [ "$(curl_ -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "$(printf '{"roomId":"%s","event":"started"}' "$track")" "$base/api/recordings/live-events")" = 401 ] \
+    && [ "$(curl_ -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Sfu-Webhook-Secret: wrong' -d "$(printf '{"roomId":"%s","event":"started"}' "$track")" "$base/api/recordings/live-events")" = 401 ] \
+    && ok "live events refused without the webhook secret" || bad "live events accepted without the webhook secret"
+  [ "$(curl_ -o /dev/null -w '%{http_code}' -F "trackId=$track" -F 'file=@/dev/null;filename=x.mp4' "$base/api/recordings/segments")" = 401 ] \
+    && ok "segment upload refused without the recording secret" || bad "segment upload accepted without the recording secret"
+}

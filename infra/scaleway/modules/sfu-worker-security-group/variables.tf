@@ -16,6 +16,12 @@ variable "signaling_port" {
   default     = 8090
 }
 
+variable "recorder_port" {
+  type        = number
+  description = "TCP port of the recorder on each worker, called from the same addresses as the signaling port."
+  default     = 8083
+}
+
 variable "controlplane_source_cidrs" {
   type        = list(string)
   description = <<-EOT
