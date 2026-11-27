@@ -6,7 +6,7 @@ host: staging.example.org
 # Images: the public ones this repository publishes (chart defaults). The tag is an application commit published by .github/workflows/images.yml
 # (any appVersion this repository has had).
 image:
-  tag: "2ecbcbabb1b482b6c51124057d3252e5e65935e6"
+  tag: "1c9aeeca9eb708d202b1f1e14269904f1066b8d1"
 
 # One of each: staging only checks a version before production.
 

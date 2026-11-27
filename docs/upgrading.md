@@ -26,7 +26,7 @@ version migrated the schema, restore the backup taken in step 2 instead (operati
 
 ## From chart 0.3 to 0.4
 
-0.4 needs the application at `ochocast/ochocast@2ecbcba` or later: recordings are now started by the
+0.4 needs the application at `ochocast/ochocast@fd9edca` (#179) or later: recordings are now started by the
 SFU for armed tracks and stored as segments, and the recorder uses a shared secret instead of Keycloak.
 The old recording API is gone (`/recordings/start`, `/recordings/stop`), so older images do not work
 with this chart, nor newer images with an older one.

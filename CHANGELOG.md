@@ -4,8 +4,8 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## 0.4.0
 
-Follows the application's new recording flow. Needs `ochocast/ochocast@2ecbcba` or later
-(`appVersion` is that commit of `prod-hardening`, for testing, until ochocast/ochocast#179 merges).
+Follows the application's new recording flow. Needs `ochocast/ochocast@fd9edca` (ochocast/ochocast#179)
+or later; `appVersion` is `1c9aeec`, the application's `main` on 2026-11-23.
 Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
 Recording
