@@ -2,7 +2,7 @@ name: images
 
 # Builds the five Ochocast images from the application commit in charts/ochocast/Chart.yaml
 # (appVersion) and publishes them as ghcr.io/<this repository>/<name>:<commit>, the chart's
-# defaults. Runs when that commit changes, or by hand. Each image carries an SBOM and build
+# defaults. Runs when that commit changes, or by hand. Its last job fails while a package is private. Each image carries an SBOM and build
 # provenance, is signed with Sigstore (keyless, by this workflow's identity) and scanned by Trivy:
 # the job fails on a critical vulnerability that has a fix, and every finding goes to the
 # repository's code scanning alerts. Verify an image:
@@ -90,3 +90,12 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+  # The chart pulls these images without credentials: fail while a package is still private.
+  public:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Anyone can pull the five images (docs/operations.md, "Images")
+        run: tests/images.sh "ghcr.io/${{ github.repository }}"

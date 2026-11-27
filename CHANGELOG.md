@@ -28,6 +28,14 @@ Fixes
   (`backend.recordingUploadSizeLimit`), instead of an unlimited `/tmp`.
 - Compose gives OBS a public WHIP URL when a live room is reopened (`SFU_CONTROL_PLANE_URL`).
 
+Install
+- The install steps check out the application commit the template is tested with (`appVersion`),
+  and `compose/gen-secrets.sh` warns when the checkout is at another commit. They cloned the
+  application's latest commit, which could need settings the template does not give.
+- `tests/images.sh` checks anyone can pull the five default images for `appVersion` (amd64 and arm64).
+  `images.yml` ends with it, so a private package fails the run, and a release tag is refused until
+  it passes. The packages were private: an admin makes them public once (`docs/operations.md`).
+
 Tests
 - `tests/live.sh` and `tests/k3d.sh` arm a track and check the segment reaches the organizer and
   plays; `tests/k3d.sh` also with network policies on. `tests/chart.sh` covers the settings of both

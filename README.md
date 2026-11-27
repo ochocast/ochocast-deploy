@@ -39,11 +39,15 @@ About 20 minutes, most of it waiting for the first build. No account or cloud ne
 
    ```bash
    mkdir ochocast-test && cd ochocast-test
-   git clone https://github.com/ochocast/ochocast
    git clone https://github.com/ochocast/ochocast-deploy
+   git clone https://github.com/ochocast/ochocast
+   git -C ochocast checkout "$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' ochocast-deploy/charts/ochocast/Chart.yaml)"
    ```
 
-   The Compose file builds the application from `../../ochocast`, so the folder names matter.
+   The Compose file builds the application from `../../ochocast`, so the folder names matter. The
+   last line checks out the application commit this template is tested with (`appVersion` in
+   [`Chart.yaml`](charts/ochocast/Chart.yaml)); the latest application may need settings this
+   version does not give. `./gen-secrets.sh` warns when the checkout is at another commit.
 
 2. Create the settings file with random passwords:
 
@@ -101,6 +105,7 @@ fails to build, check out that commit in `../../ochocast` and try again.
 
 The chart uses the images this repository publishes
 ([`docs/operations.md`](docs/operations.md#images)) and runs PostgreSQL and Keycloak in the release.
+`tests/images.sh` checks you can pull them without credentials.
 Create the namespace and the Secret for your S3 storage, then install:
 
 ```bash
@@ -216,6 +221,7 @@ SECURITY.md          Reporting a vulnerability, verifying images
 tests/chart.sh       Chart contract tests (needs helm)
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
+tests/images.sh      Anyone can pull the five default images for appVersion (needs curl, jq)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
 infra/**/tests/      Terraform tests with mocked providers (OpenTofu 1.8+): `tofu init && tofu test` in the module
 ```
