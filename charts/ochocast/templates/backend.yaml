@@ -21,7 +21,7 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 8 }}
       annotations:
-        checksum/scripts: {{ printf "%s%s" (.Files.Get "files/db-bootstrap.sh") (.Files.Get "files/db-migrate.js") | sha256sum }}
+        checksum/scripts: {{ printf "%s%s%s" (.Files.Get "files/db-bootstrap.sh") (.Files.Get "files/db-migrate.js") (.Files.Get "files/db-search-schema.js") | sha256sum }}
     spec:
       {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
       {{- with .Values.image.pullSecrets }}
@@ -31,9 +31,12 @@ spec:
       # Migrations run here, once per rollout, under a database lock (files/db-migrate.js). On an empty
       # database it first builds the schema the migration history cannot replay (files/db-bootstrap.sh).
       initContainers:
+        {{- if include "ochocast.internalTLS.needed" . }}
+        {{- include "ochocast.trustBundle.initContainer" . | nindent 8 }}
+        {{- end }}
         - name: db-migrate
           image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
           command: ["node", "/scripts/db-migrate.js"]
           env:
             {{- include "ochocast.pg.env" . | nindent 12 }}
@@ -46,7 +49,7 @@ spec:
       containers:
         - name: backend
           image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
           # The image's default command migrates first; db-migrate already did, under a lock.
           command: ["node", "dist/main.js"]
           ports:
@@ -103,7 +106,9 @@ spec:
             - name: UPLOAD_CHECKSUM_MODE
               value: {{ .Values.objectStorage.partChecksum | quote }}
             {{- include "ochocast.redis.env" . | nindent 12 }}
-            {{- include "ochocast.trustedCA.env" . | nindent 12 }}
+            {{- include "ochocast.transcoding.backendEnv" . | nindent 12 }}
+            {{- include "ochocast.transcription.backendEnv" . | nindent 12 }}
+            {{- include "ochocast.trustBundle.env" . | nindent 12 }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -132,7 +137,7 @@ spec:
             {{- if include "ochocast.recording.enabled" . }}
             - { name: recording-uploads, mountPath: /var/tmp/recordings }
             {{- end }}
-            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
+            {{- include "ochocast.trustBundle.mount" . | nindent 12 }}
       volumes:
         - name: db-scripts
           configMap:
@@ -144,7 +149,7 @@ spec:
           emptyDir:
             sizeLimit: {{ .Values.backend.recordingUploadSizeLimit }}
         {{- end }}
-        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+        {{- include "ochocast.trustBundle.volumes" . | nindent 8 }}
       {{- include "ochocast.spread" (dict "root" . "component" "backend") | nindent 6 }}
       {{- include "ochocast.scheduling" . | nindent 6 }}
 ---
@@ -175,6 +180,8 @@ data:
     {{- .Files.Get "files/db-bootstrap.sh" | nindent 4 }}
   db-migrate.js: |
     {{- .Files.Get "files/db-migrate.js" | nindent 4 }}
+  db-search-schema.js: |
+    {{- .Files.Get "files/db-search-schema.js" | nindent 4 }}
 {{- if .Values.backend.autoscaling.enabled }}
 ---
 apiVersion: autoscaling/v2

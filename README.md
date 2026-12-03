@@ -13,7 +13,7 @@ Three ways to use it:
 | **Run it on your own Linux machine**, live streaming that scales, no cloud | [`infra/onprem/`](infra/onprem/) | 30 min |
 | **Copy the reference setup** (Scaleway + Talos + Argo CD) as is | [`infra/scaleway/`](infra/scaleway/) | half a day |
 
-Running it for a company: [`docs/production.md`](docs/production.md) gives a production values
+Deploying with an AI agent: point it at [`AGENTS.md`](AGENTS.md). Running it for a company: [`docs/production.md`](docs/production.md) gives a production values
 file, the checklist before go-live and what availability to expect.
 
 Each folder stands alone, so you can also take only one part, for example the Talos cluster
@@ -93,9 +93,9 @@ docker compose down -v     # delete everything (accounts, videos) to start from 
 Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up -d --build`.
 To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
 The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
-`tests/compose.sh` and the CI run them against the `ochocast/ochocast` commit in
-[`Chart.yaml`](charts/ochocast/Chart.yaml) (`appVersion`, last checked 2026-11-05). If a newer version
-fails to build, check out that commit in `../../ochocast` and try again.
+`tests/compose.sh` and the CI run them against the application's `main`, which is checked against
+this template on each of its pull requests ([`docs/versions.md`](docs/versions.md)). To check your
+checkout fits: `python3 contract/check.py ../../ochocast` from this repository.
 
 ## Quick start (Kubernetes)
 
@@ -119,13 +119,13 @@ to reach it). Upgrades: [`docs/upgrading.md`](docs/upgrading.md).
 ## Quick start (on-premises, with autoscaling)
 
 One Linux machine you own becomes a k3s cluster running the whole platform. Live streaming scales
-from 1 to 4 SFU worker pods on CPU, videos upload to a SeaweedFS S3 in the cluster, and HTTPS comes
-from a private CA. No cloud account needed. Put `ochocast` next to this repository (as in "Try it on
+from 1 to 4 SFU worker pods on CPU, videos upload to a SeaweedFS S3 in the cluster and are
+transcoded, subtitles are made every night, and HTTPS comes from a private CA. No cloud account needed. Put `ochocast` next to this repository (as in "Try it on
 your computer"), then:
 
 ```bash
 sudo infra/onprem/install-k3s.sh   # once, as root: k3s, Traefik on port 8443, local image registry
-infra/onprem/deploy.sh             # as your user: builds the images, installs CA, S3 and the chart
+infra/onprem/deploy.sh             # as your user: checks and builds the application's main, installs CA, S3 and the chart
 infra/onprem/smoke.sh              # checks sign-up, upload, a WHIP live and the autoscalers
 infra/onprem/load.sh 4 60 300      # optional: 4 lives x 60 viewers, watch the SFU scale out
 ```
@@ -180,14 +180,21 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 - **Chart contract:** `tests/chart.sh` renders every example and both GitOps environments, checks
   the on-premises mode, the hardening (closed SFU routes, token everywhere, no capability, no
   privileged pod, backups, separate database users, sign-up off, health probes, disruption budgets,
-  monitoring objects), and checks that 26 broken configurations are refused.
+  monitoring objects), transcoding and subtitles, and checks that 39 broken configurations are refused.
 - **Live streaming, on 2026-10-12:** a WHIP publisher (ffmpeg) into the SFU, a browser viewer decoding
   the stream (640x360, ~30 fps, audio and video), with `SFU_PUBLIC_IP=127.0.0.1` on Docker Desktop.
 - **linux/amd64, on 2026-10-12:** `tests/compose.sh` passes with all images built and run as amd64
   (emulated on Apple silicon). Native amd64 on Linux was run on 2026-10-19 (on-premises, above).
-- **Published images:** `.github/workflows/images.yml` (build, SBOM, provenance, signature, Trivy)
-  passes actionlint; it runs when `appVersion` changes on `main`. Until it has run for the current
-  `appVersion`, build the images yourself (`docs/operations.md`).
+- **Published images:** `.github/workflows/images.yml` (contract check, build, SBOM, provenance,
+  signature, Trivy, k3d test, promotion to `contract-1`) runs on each merge of the application's
+  `main`. Until it has run once, build the images yourself (`docs/operations.md`).
+- **Transcoding, merges and subtitles (0.5), on 2026-12-03:** rendered and checked by
+  `tests/chart.sh` (settings, internal HTTPS, the controller's narrow role, 8 refused
+  configurations); `tests/scripts.sh` runs the queue relay against a fake SQS over the chart's
+  generated TLS (delete on 2xx/4xx, retry on 5xx, SigV4) and the worker controller against a fake
+  Kubernetes API. Not yet run end to end in a cluster (known issues).
+- **Infrastructure contract (0.5), on 2026-12-03:** `contract/check.py` passes against the
+  application's `main`; it fails on an unknown setting, image or extension.
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
   rules that matter (SFU worker firewall, control plane key scope, name and length checks of
   `datastores/`). `datastores/` was applied on a real Scaleway
@@ -197,15 +204,18 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 ## Known issues
 
 Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
-app's migration history cannot build an empty database (the template works around it), there is
-no transcoding (videos play as uploaded), the on-demand SFU worker VMs only exist for Scaleway (the
-chart scales SFU worker pods elsewhere, `sfu.mode=kubernetes`), and the Scaleway cluster and
-platform modules have not been applied on a real account since 0.3.
+app's migration history cannot build an empty database (the template works around it), transcoding
+and subtitles run in the chart and on-premises but not on Compose and have not run end to end in a
+test cluster yet, the on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker
+pods elsewhere, `sfu.mode=kubernetes`), and the Scaleway cluster and platform modules have not been
+applied on a real account since 0.3.
 
 ## Repository map
 
 ```
-charts/ochocast/     Helm chart: frontend, backend, optional PostgreSQL, optional SFU control plane
+AGENTS.md            For an AI agent deploying Ochocast: inputs, decisions, human steps, checks
+contract/            Infrastructure contract with the application, its checker, the app-side workflow
+charts/ochocast/     Helm chart: frontend, backend, optional PostgreSQL, SFU, transcoding, subtitles
 compose/             Docker Compose: the whole platform on one machine, TLS by Caddy
 infra/onprem/        One Linux machine: k3s, private CA, SeaweedFS, SFU workers autoscaled
 infra/scaleway/      Reference infrastructure: Talos cluster, managed DB + buckets, coturn,
@@ -214,6 +224,7 @@ docs/                Architecture and building blocks, production guide, operati
 CHANGELOG.md         What changed in each chart version
 SECURITY.md          Reporting a vulnerability, verifying images
 tests/chart.sh       Chart contract tests (needs helm)
+tests/scripts.sh     The chart's queue relay and worker controller against fake services (needs helm, Python 3.11)
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)

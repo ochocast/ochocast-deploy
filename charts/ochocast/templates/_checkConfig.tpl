@@ -81,6 +81,37 @@
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.controlToken.existingSecret) -}}
 {{- fail "sfu.mode=external needs sfu.controlToken.existingSecret: a Secret with your control plane's SFU_CONTROL_TOKEN under \"token\"" -}}
 {{- end -}}
+{{- if $v.transcoding.enabled -}}
+{{- if and (not $v.ingress.tls.enabled) (not $v.transcoding.backendUrl) -}}
+{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend only sends jobs with an https PUBLIC_API_URL, and workers only send results over HTTPS (or set transcoding.backendUrl to an https URL)" -}}
+{{- end -}}
+{{- if and $v.transcoding.backendUrl (not (hasPrefix "https://" $v.transcoding.backendUrl)) -}}
+{{- fail "transcoding.backendUrl must be an https URL ending in /api" -}}
+{{- end -}}
+{{- if not (has $v.transcoding.queue.mode (list "bundled" "external")) -}}
+{{- fail "transcoding.queue.mode must be bundled or external" -}}
+{{- end -}}
+{{- if eq $v.transcoding.queue.mode "external" -}}
+{{- $e := $v.transcoding.queue.external -}}
+{{- if or (not $e.endpoint) (not $e.region) (not $e.transcodeQueueUrl) (not $e.existingSecret) -}}
+{{- fail "transcoding.queue.mode=external needs transcoding.queue.external.endpoint, region, transcodeQueueUrl and existingSecret" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" $e.endpoint) -}}
+{{- fail "transcoding.queue.external.endpoint must be https: the application refuses a queue over plain HTTP" -}}
+{{- end -}}
+{{- if and $v.transcoding.merge.enabled (not $e.mergeQueueUrl) -}}
+{{- fail "transcoding.merge.enabled with an external queue needs transcoding.queue.external.mergeQueueUrl (or set transcoding.merge.enabled=false)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $v.transcription.enabled -}}
+{{- if not $v.transcoding.enabled -}}
+{{- fail "transcription.enabled needs transcoding.enabled: the transcoding workers extract the audio Whisper reads" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" $v.objectStorage.endpoint) -}}
+{{- fail "transcription.enabled needs an https objectStorage.endpoint: the worker only downloads audio over HTTPS" -}}
+{{- end -}}
+{{- end -}}
 {{- if $v.frontend.autoscaling.enabled -}}
 {{- if gt (int $v.frontend.autoscaling.minReplicas) (int $v.frontend.autoscaling.maxReplicas) -}}
 {{- fail "frontend.autoscaling.minReplicas is above maxReplicas" -}}

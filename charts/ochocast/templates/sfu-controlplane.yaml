@@ -53,7 +53,7 @@ spec:
       containers:
         - name: sfu-controlplane
           image: {{ include "ochocast.image" (dict "root" . "image" $s.image) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
           ports:
             - name: http
               containerPort: 8090

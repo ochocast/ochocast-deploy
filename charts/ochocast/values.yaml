@@ -6,13 +6,16 @@
 host: ""
 
 image:
-  # -- Registry holding the four images. The default is the public images this repository builds
+  # -- Registry holding the application's images. The default is the images this repository builds
   # from github.com/ochocast/ochocast; set your own if you build them (docs/operations.md, "Images").
   registry: ghcr.io/ochocast/ochocast-deploy
   # -- Image tag shared by all components unless a component sets its own. Empty = the chart's
-  # appVersion, the application commit the chart is tested with.
+  # appVersion, "contract-<N>": the newest application commit of main that passed the infrastructure
+  # contract check and the end-to-end tests of this chart (docs/versions.md). It moves as the
+  # application evolves. For production, pin the "sha-<commit>" tag it pointed to when you tested.
   tag: ""
-  pullPolicy: IfNotPresent
+  # -- Empty = Always for the moving "contract-<N>" tag, IfNotPresent for any other.
+  pullPolicy: ""
   # -- Names of existing image pull Secrets, e.g. [{name: my-registry}].
   pullSecrets: []
 
@@ -329,6 +332,137 @@ sfu:
     workerResources:
       requests: { cpu: 200m, memory: 128Mi }
       limits: { cpu: 2000m, memory: 1Gi }
+
+# -- Adaptive streaming (HLS) of uploaded videos, the audio track subtitles are made from, and the
+# merge of a recorded live's segments. Off: videos play as uploaded (mp4, mov, m4v, webm only), and
+# subtitles and merges are not available. Needs ingress.tls.enabled (the application only sends jobs
+# and accepts their results over HTTPS).
+transcoding:
+  enabled: false
+  # -- TRANSCODING_DISPATCH_SECRET and TRANSCODING_CALLBACK_SECRET (the backend signs each job with the
+  # first, workers sign their results with the second) under "dispatchSecret" and "callbackSecret", plus
+  # "accessKey" and "secretKey" for the bundled queue. Empty = generated (set it with Argo CD or any
+  # "helm template" workflow).
+  existingSecret: ""
+  # -- The URL workers send results to, with /api. Empty = the site's public URL: workers come in
+  # through the ingress like browsers do, so network policies need nothing more. Must be https.
+  backendUrl: ""
+  queue:
+    # -- bundled: an ElasticMQ queue in the release (SQS API, memory only: after a restart the backend
+    # sends again the jobs nobody claimed, after TRANSCODING_REDISPATCH_AFTER_SECONDS, 2 h by default).
+    # external: a queue service that speaks the SQS query API over HTTPS, such as Scaleway Queues or AWS
+    # SQS. In both modes the workers pull their jobs from it: no serverless trigger is needed.
+    mode: bundled
+    bundled:
+      image: softwaremill/elasticmq-native:1.7.1@sha256:e4580ab9ad1bd5cd37b4ba04911bc5ccc8cd2d9ab4de56ece65acee71c24e05c
+      # -- A message given to a worker this many times without success goes to the dead-letter queue.
+      maxReceiveCount: 5
+      resources:
+        requests: { cpu: 25m, memory: 64Mi }
+        limits: { cpu: 500m, memory: 256Mi }
+    external:
+      # -- SQS endpoint, e.g. https://sqs.mnq.fr-par.scaleway.com or https://sqs.eu-west-3.amazonaws.com
+      endpoint: ""
+      region: ""
+      # -- Queue URLs. Each needs a dead-letter queue (redrive policy) and a visibility timeout of at
+      # least 3900 seconds, above a job's deadline.
+      transcodeQueueUrl: ""
+      # -- Needed for transcoding.merge.enabled.
+      mergeQueueUrl: ""
+      # -- Secret with "accessKey" and "secretKey": allowed to send to, receive from and delete from both queues.
+      existingSecret: ""
+  # -- Pulls a job from the queue and posts it to the worker next to it (files/queue-relay.py).
+  relay:
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 64Mi }
+  worker:
+    image:
+      repository: ffmpeg-worker
+      tag: ""
+    # -- Workers encode one video at a time each: this many videos at once.
+    replicas: 1
+    # -- Scratch disk per worker for the source and its renditions. A source can be TRANSCODING_MAX_SOURCE_BYTES.
+    workDirSizeLimit: 12Gi
+    # -- Longest source the workers encode, in seconds (TRANSCODING_MAX_DURATION_SECONDS). Longer
+    # videos play from their source when browsers can read it. Raise it with more CPU.
+    maxDurationSeconds: 1200
+    # -- Extra environment variables (FFMPEG_THREADS, TRANSCODING_MAX_SOURCE_BYTES...).
+    extraEnv: []
+    resources:
+      requests: { cpu: 1000m, memory: 1Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+  merge:
+    # -- A worker that joins the segments of a recorded live into one video. Without it, merging answers 503.
+    enabled: true
+    replicas: 1
+    # -- About twice the size of the segments of one live (they are normalised, then joined).
+    workDirSizeLimit: 40Gi
+    # -- Total size of the segments of one merge, in bytes (TRANSCODING_MAX_SOURCE_BYTES).
+    maxSourceBytes: "16000000000"
+    extraEnv: []
+    resources:
+      requests: { cpu: 1000m, memory: 1Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+
+# -- Automatic French subtitles (Whisper) for uploaded videos, in a nightly batch, and the search in
+# their text. Needs transcoding.enabled (the workers extract the audio) and an https
+# objectStorage.endpoint (the worker downloads the audio from a pre-signed URL). The worker runs as a
+# Deployment of the release, scaled from 0 to 1 pod for each batch by a small controller
+# (files/worker-control.py), so it costs nothing between batches.
+transcription:
+  enabled: false
+  # -- When the batch runs (TRANSCRIPTION_CRON), in transcription.timezone.
+  schedule: "0 2 * * *"
+  timezone: Europe/Paris
+  # -- Secret with "apiKey" (TRANSCRIPT_API_KEY, backend to worker) and "controlToken"
+  # (WORKER_CONTROL_TOKEN, backend to controller). Empty = generated (set it with Argo CD or any
+  # "helm template" workflow).
+  existingSecret: ""
+  worker:
+    image:
+      # -- "transcript" runs on CPU. For a GPU, build ffmpegServer/Dockerfile.transcript's "gpu" target
+      # and set it here with resources (nvidia.com/gpu: 1) and nodeSelector/tolerations.
+      repository: transcript
+      tag: ""
+    # -- Whisper model (LOCAL_WHISPER_MODEL): tiny, base, small, medium, large-v3. Bigger is slower and better.
+    model: small
+    # -- Keep the worker running between batches (no cold start, but its memory stays taken).
+    alwaysOn: false
+    modelCache:
+      # -- Keeps the downloaded model across starts. Without it each batch downloads it from Hugging
+      # Face first (about 500 MB for "small"); with no Internet access, fill this volume beforehand.
+      enabled: true
+      size: 5Gi
+      storageClassName: ""
+    resources:
+      requests: { cpu: 2000m, memory: 2Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+    nodeSelector: {}
+    tolerations: []
+  control:
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 64Mi }
+  # -- Stops a worker left running by a batch that crashed (node dist/transcription/recover-worker.js).
+  recovery:
+    schedule: "*/10 * * * *"
+
+# -- HTTPS between the backend and the release's internal services (bundled queue, transcription
+# worker and its controller): the application refuses plain HTTP for them in production.
+internalTLS:
+  # -- Secret with "tls.crt", "tls.key" and "ca.crt", valid for <release>-queue, <release>-transcript and
+  # <release>-transcript-control (and their .<namespace>.svc names). Empty = a private CA and
+  # certificate generated by the chart, kept across upgrades. With Argo CD or any "helm template"
+  # workflow set it, for example from a cert-manager Certificate (docs/operations.md).
+  existingSecret: ""
+  # -- TLS terminator in front of the bundled queue and the transcription worker.
+  image: ghostunnel/ghostunnel:v1.11.5@sha256:65c4e34ec0ee0f30ea1f72b7411ec70a91c32fc50f067a8466ad2adb1e7420f2
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 64Mi }
 
 # -- A ConfigMap holding a CA certificate the backend and the recorder trust on top of the public CAs, for
 # public URLs signed by a private CA (infra/onprem). They call Keycloak, S3 and the SFU on those URLs.

@@ -9,14 +9,15 @@ affected, how to reproduce it, and its impact. You get an answer within five wor
 
 ## Supported versions
 
-The latest chart release receives fixes. Images are rebuilt from the application commit in
-`charts/ochocast/Chart.yaml`; a fixable critical vulnerability in them fails the image workflow.
+The latest chart release receives fixes. Images are built from each commit of the application's
+`main` (`docs/versions.md`); a fixable critical vulnerability in them fails the image workflow, and
+the chart's default tag only moves to builds that passed it.
 
 ## Verifying what you deploy
 
 ```bash
-cosign verify ghcr.io/ochocast/ochocast-deploy/ochocast-backend:<appVersion> \
-  --certificate-identity-regexp 'https://github.com/ochocast/ochocast-deploy/.github/workflows/images.yml@.*' \
+cosign verify ghcr.io/ochocast/ochocast-deploy/ochocast-backend:contract-1 \
+  --certificate-identity-regexp 'https://github.com/ochocast/ochocast-deploy/.github/workflows/images.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

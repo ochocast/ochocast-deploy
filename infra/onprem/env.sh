@@ -16,9 +16,12 @@ PUBLIC_IP=${PUBLIC_IP:-$(detect_ip)}
 DOMAIN=${DOMAIN:-ochocast.$PUBLIC_IP.nip.io}
 HTTPS_PORT=${HTTPS_PORT:-8443}
 OCHOCAST_SRC=${OCHOCAST_SRC:-$PWD/../ochocast}
+# The application version deploy.sh builds: a branch, tag or commit of OCHOCAST_SRC's origin.
+OCHOCAST_REF=${OCHOCAST_REF:-main}
 STATE_DIR=${STATE_DIR:-$HOME/.local/share/ochocast-onprem}
 ns=ochocast rel=ochocast registry=localhost:5000/ochocast
-app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
+# The application commit (12 characters) the last deploy.sh run built and installed.
+app=$(cat "$STATE_DIR/app" 2>/dev/null || true)
 base=https://$DOMAIN:$HTTPS_PORT
 sfu_base=https://sfu.$DOMAIN:$HTTPS_PORT
 k() { kubectl -n "$ns" "$@"; }

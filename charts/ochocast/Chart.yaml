@@ -2,10 +2,12 @@ apiVersion: v2
 name: ochocast
 description: Ochocast live-streaming platform (React frontend, NestJS API, optional SFU control plane) for any Kubernetes cluster.
 type: application
-version: 0.4.0
-# The ochocast/ochocast commit this chart is tested with. It is also the default image tag, the
-# commit .github/workflows/images.yml builds and publishes, and the one CI tests Compose against.
-appVersion: "1c9aeeca9eb708d202b1f1e14269904f1066b8d1"
+version: 0.5.0
+# The default image tag: "contract-<N>", N being the infrastructure contract in contract/ochocast.toml.
+# .github/workflows/images.yml moves it to the newest application commit of main that fits the
+# contract and passes the end-to-end test. It changes here only when the contract does
+# (docs/versions.md); pin "sha-<commit>" in image.tag to stay on one build.
+appVersion: "contract-1"
 keywords:
   - ochocast
   - streaming

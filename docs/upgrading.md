@@ -24,6 +24,30 @@ and serves before an old one stops. SFU workers being replaced drain: they finis
 Rolling back: `helm rollback` restores the previous manifests but not the database. If the new
 version migrated the schema, restore the backup taken in step 2 instead (operations, "Backups").
 
+## From chart 0.4 to 0.5
+
+0.5 stops pinning an application commit. The default image tag is `contract-1`, the newest build of
+the application's `main` that fits this template and passed its tests ([`versions.md`](versions.md)),
+pulled `Always`. Builds are tagged `sha-<12 characters>`; tags published before (the full commit) are
+not removed.
+
+| Your release | Add to its values |
+|---|---|
+| sets `image.tag` to a commit | nothing required: it keeps that build. To follow the application, remove it (or set `contract-1`); to pin, use a `sha-` tag |
+| Argo CD, production | pin `image.tag: sha-<commit>` checked on staging: an unpinned release takes a new build at its next pod restart |
+| `postgresql.mode: external` | nothing, if the database user can create extensions. Otherwise create `unaccent` (needed by search) as an administrator before upgrading |
+| turns on `transcoding.enabled` (new) | `ingress.tls.enabled` or an https `transcoding.backendUrl`. Under Argo CD: `transcoding.existingSecret` (keys `dispatchSecret`, `callbackSecret` of 32+ characters, `accessKey`, `secretKey`) and `internalTLS.existingSecret` |
+| turns on `transcription.enabled` (new) | `transcoding.enabled` and an https `objectStorage.endpoint`. Under Argo CD: `transcription.existingSecret` (`apiKey`, `controlToken`, 32+ characters), and `ignoreDifferences` on the worker's replicas |
+
+Other changes you will see:
+
+- `db-migrate` creates the content search tables when the bootstrap skipped them (installs made
+  from an empty database with chart 0.4 have no search tables; the next rollout adds them). Then
+  rebuild the index once (operations, "Transcoding and subtitles").
+- With `transcoding.enabled`, new uploads are transcoded; videos uploaded before stay as they were.
+  Merging recording segments works.
+- `image.pullPolicy` defaults to empty: `Always` for `contract-*` tags, `IfNotPresent` for the others.
+
 ## From chart 0.3 to 0.4
 
 0.4 needs the application at `ochocast/ochocast@fd9edca` (#179) or later: recordings are now started by the

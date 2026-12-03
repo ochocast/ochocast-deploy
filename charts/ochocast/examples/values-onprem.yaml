@@ -26,6 +26,23 @@ sfu:
   kubernetes:
     host: sfu.ochocast.192.0.2.10.nip.io
 
+# Uploaded videos are transcoded (renditions, thumbnails) by FFmpeg workers fed by the bundled queue;
+# recordings of lives are merged the same way.
+# Small requests: one machine of 4 cores and 8 GB (infra/onprem/README.md) still schedules them;
+# the limits let a job use the whole machine when it is idle.
+transcoding:
+  enabled: true
+  worker:
+    resources: { requests: { cpu: 250m, memory: 512Mi } }
+  merge:
+    resources: { requests: { cpu: 250m, memory: 512Mi } }
+
+# Subtitles every night at 02:00: a Whisper worker started for the batch and stopped after it.
+transcription:
+  enabled: true
+  worker:
+    resources: { requests: { cpu: 500m, memory: 1536Mi } }
+
 trustedCA:
   configMap: ochocast-ca
 

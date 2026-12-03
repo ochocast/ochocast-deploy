@@ -1,6 +1,7 @@
 # Known issues
 
-What still limits this template, as of chart 0.4 and `ochocast/ochocast@1c9aeec` (2026-11-27).
+What still limits this template, as of chart 0.5 (infrastructure contract 1, the application's
+`main` of 2026-12-03).
 Items marked **app** need a change in the application repository. Fixed in 0.3: the SFU's open
 internal API, the single backend replica, the missing health endpoint, hard-coded CORS origins,
 lives cut by scale-down, a chat that trusted whatever identity its messages claimed, root
@@ -13,9 +14,10 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 |---|---|---|
 | **app** The migration history cannot build an empty database: `AddChatMessageEditsAndReactions1733676000000` alters `chat_messages`, created by the later `CreateChatMessagesTable1760381861504`; `AlterVideoDurationToFloat1738191953000` alters a column added by `AddDurationToVideo1762900000000`. | A fresh install would crash at its first migration. | Worked around by `db-bootstrap.sh` (schema from the entities, then migrations marked as applied), run by `db-migrate`. Fix in the app: make migrations replayable in timestamp order. |
 | **app** The SFU autoscaler only has a Scaleway provider (`sfuServer/cmd/controlplane/main.go` calls `scaleway.New` directly, issue #152). | Elsewhere, no worker VMs on demand. | The chart's `sfu.mode=kubernetes` scales worker pods on CPU instead; workers drain before they stop. |
-| **No transcoding.** The app transcodes through Scaleway Queues and serverless ffmpeg jobs, or not at all; this template runs it with transcoding off (`TRANSCODING_QUEUE_PROVIDER` unset). | Videos play as uploaded: one quality, no adaptive streaming, and only mp4, mov, m4v and webm files are accepted. Recorded segments are mp4. | By choice. The app's serverless transcoding is Scaleway-only, like the SFU autoscaler. |
+| **app** The bootstrap marks `AddContentSearch` as applied without running it (the schema comes from the entities), so the search tables and indexes it creates by hand do not exist. | Search would fail on an install made from an empty database. | Worked around: `db-search-schema.js` runs the application's own `ensureSearchSchema` when the migration is recorded but `video_transcript_segment` is missing (chart and Compose). |
+| **app** The application only pushes jobs to a queue and expects something to call its workers over HTTP (Scaleway serverless triggers). | Without a relay, queued jobs are never run. | The chart runs a relay next to each worker (`files/queue-relay.py`): it reads the queue (any SQS API), posts the job to the worker, deletes it on 2xx/4xx and retries on 5xx. Fix in the app: a pull mode in the worker. |
+| Compose does not run transcoding, merging or subtitles (no queue settings: the backend treats transcoding as disabled). | On Compose, videos play as uploaded (one quality, mp4, mov, m4v and webm only), segments are merged by hand, no subtitles. | Open. The chart (`transcoding`, `transcription`) and `infra/onprem` run them. |
 | **app** The recorder keeps a recording on its local disk until the backend accepts it, and a file left by a restart is not uploaded when it comes back. | A recorder restart during a live leaves the file on its volume (`recorder.persistence`, on by default) for 24 hours, to recover by hand. | Open. |
-| **app** Merging recording segments needs a queue and an ffmpeg worker (`RECORDING_MERGE_QUEUE_URL`) this template does not run. | The API answers 503 for a merge; segments can still be listed, played and published one by one. | By choice, like transcoding. |
 | **app** The backend's HTTP server keeps Node's default limit of 5 minutes to receive a request, and sets no other. | A segment has to arrive in 5 minutes: 8 GB needs about 27 MB/s, usually fine inside the cluster, less so from a Scaleway worker VM. The upload is retried, and the file stays with the recorder until it succeeds or the worker goes away. | Open, not measured here. |
 | **app** On first login the home page sometimes calls `/api/events` before the token is attached; after creating an event, the page calls `/api/events/undefined`. | One 401 or 400 in the console; a reload fixes it. | Open, cosmetic. |
 | **app** `dev-tools` in the app repository pins `minio/minio@sha256:14ce…`; that Docker Hub repository no longer exists. | The app's local dev setup cannot pull its storage image. | This template uses SeaweedFS instead. |
@@ -30,6 +32,10 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 | The bundled PostgreSQL is a single pod. | Fine for small sites with the nightly dump; for production, use a managed or replicated PostgreSQL (`postgresql.mode=external`). |
 | The SFU control plane is a single pod (its room state is one file on a volume). | New lives wait while it restarts; running lives continue on their workers. |
 | MinIO stopped publishing community images. | The Compose file uses SeaweedFS; any S3 service works. |
+| The bundled queue (ElasticMQ, `transcoding.queue.mode=bundled`) keeps its messages in memory. | Jobs waiting when it restarts are lost; the backend sends a job again once its lease runs out (`TRANSCODING_LEASE_SECONDS`), so they are late, not lost. Use an external SQS queue (`mode=external`) for durable jobs. |
+| The internal certificate (bundled queue, transcription worker) is generated by the chart and kept with `lookup`. | `helm template` and Argo CD cannot read the cluster: each render makes a new one. With them, give `internalTLS.existingSecret` (cert-manager, [`operations.md`](operations.md#internal-tls)). |
+| Only the CPU image of the transcription worker is built (`Dockerfile.transcript`, target `cpu`). | Whisper `small` on CPU takes about real time per video; larger models need a GPU image built yourself and `transcription.worker.nodeSelector`/`tolerations`. |
+| TURN is not part of the chart. | Viewers behind strict firewalls cannot receive UDP media. Run coturn (`infra/scaleway/sfu-support` has one) and give `TURN_SERVER`, `TURN_USERNAME`, `TURN_PASSWORD` to the SFU. |
 
 - **Staging and production share storage access.** Scaleway IAM scopes Object Storage to a project,
   not to a bucket. The per-environment storage keys are separate credentials (revocable and
@@ -39,6 +45,13 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
   instance per environment isolates them fully.
 
 ## Not tested
+
+- Transcoding, merging and subtitles running end to end in a cluster: the chart renders them and
+  `tests/chart.sh` checks their settings; `tests/scripts.sh` runs the queue relay and the worker
+  controller against fake services over the chart's TLS. `tests/k3d.sh` does not enable them (its
+  cluster has no HTTPS, which the application requires for jobs). Scaleway Queues as the external
+  queue is rendered, not run from the cluster (production on Scaleway runs it through serverless
+  triggers today).
 
 - WebRTC media and recording through on-demand Scaleway workers (`sfu.mode=scaleway`): its settings,
   routes and firewall rule are rendered and checked, not run. Live streaming and recording are tested

@@ -13,8 +13,12 @@ yours or a managed service).
 ```yaml
 host: live.example.com
 
+image:
+  tag: sha-0123456789ab          # the build staging checked (docs/versions.md); empty follows contract-<N>
+
 postgresql:
-  mode: external                 # a managed, highly available PostgreSQL 15 with its own backups
+  mode: external                 # a managed, highly available PostgreSQL 15 with its own backups,
+                                 # extensions uuid-ossp and unaccent allowed, no transaction pooler
   external: { host: ..., database: ochocast, username: ochocast, existingSecret: ochocast-db }
 
 objectStorage:
@@ -48,6 +52,19 @@ sfu:
     host: sfu.live.example.com
     autoscaling: { minReplicas: 2, maxReplicas: 6 }
 
+transcoding:                     # renditions, thumbnails, merged recordings
+  enabled: true
+  existingSecret: ochocast-transcoding  # dispatchSecret, callbackSecret, accessKey, secretKey
+  queue:
+    mode: external               # durable jobs: Scaleway Queues or AWS SQS (bundled: in memory)
+    external: { endpoint: https://..., region: ..., transcodeQueueUrl: ..., mergeQueueUrl: ..., existingSecret: ochocast-queue }
+
+transcription:                   # nightly subtitles, worker stopped between batches
+  enabled: true
+  existingSecret: ochocast-transcription  # apiKey, controlToken
+
+internalTLS: { existingSecret: ochocast-internal-tls }  # with Argo CD (operations, "Internal TLS")
+
 ingress:
   className: ...
   tls: { clusterIssuer: letsencrypt }
@@ -78,7 +95,9 @@ secret manager or sealed in Git (Sealed Secrets, SOPS, External Secrets), never 
 | Live | Enough SFU capacity for the largest event | load test with `infra/onprem/load.sh`; see below |
 | Operations | Alerts reach a person | Alertmanager receivers (e-mail, Slack, on-call tool) for the `Ochocast*` alerts |
 | Operations | Upgrades rehearsed | the next chart version applied on staging first (docs/upgrading.md) |
-| Operations | Someone owns security updates | watch this repository's releases; rebuild or bump `appVersion` when the images report fixable critical CVEs |
+| Operations | Someone owns security updates | watch this repository's releases and its image workflow; move `image.tag` to a newer `sha-` build when the images report fixable critical CVEs |
+| Media | Uploads are transcoded, subtitles appear the next morning | upload a short video, check its renditions; after 02:00, check its subtitles (operations, "Transcoding and subtitles") |
+| Data | The database user can create the two extensions | `CREATE EXTENSION IF NOT EXISTS unaccent;` as that user, or created beforehand by an administrator |
 
 ## Live streaming capacity
 
@@ -111,6 +130,6 @@ event. The worker PodDisruptionBudget lets node drains take one worker at a time
 
 ## Not provided
 
-- Transcoding and adaptive streaming: videos play as uploaded (see known issues).
+- GPU subtitles: the published transcription image is CPU only (see known issues).
 - Several regions or clusters: one instance runs in one cluster.
 - Any SLA: this repository is a template. The commitments are yours, with your hosting.

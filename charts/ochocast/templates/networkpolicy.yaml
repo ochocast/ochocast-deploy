@@ -2,7 +2,7 @@
 {{- $sel := dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/name" .Chart.Name -}}
 {{- /* Ports other than 80/443 written in the URLs of the services the pods call. */ -}}
 {{- $urlPorts := list -}}
-{{- range (list .Values.objectStorage.endpoint (include "ochocast.oidcServerUrl" .) (include "ochocast.sfuUrl" .) .Values.backend.recordingUrl) -}}
+{{- range (list .Values.objectStorage.endpoint (include "ochocast.oidcServerUrl" .) (include "ochocast.sfuUrl" .) .Values.backend.recordingUrl (ternary .Values.transcoding.queue.external.endpoint "" (eq .Values.transcoding.queue.mode "external")) .Values.transcoding.backendUrl) -}}
 {{- $p := regexFind ":[0-9]+$" (urlParse .).host | trimPrefix ":" -}}
 {{- if and $p (not (has $p (list "80" "443"))) -}}
 {{- $urlPorts = append $urlPorts $p | uniq -}}
@@ -86,7 +86,9 @@ spec:
 ---
 # Outbound to services outside the cluster, only for the components that call them: HTTP(S) and
 # PostgreSQL to Keycloak, S3, a managed database, the Scaleway API and identity providers, SMTP for
-# Keycloak, plus any port written in their URLs. The frontend, PostgreSQL and Redis get none.
+# Keycloak, plus any port written in their URLs. FFmpeg workers reach S3, an external queue and the
+# backend's public URL; the transcription worker S3 and Hugging Face (model download). The frontend,
+# PostgreSQL, Redis and the bundled queue get none.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -97,7 +99,7 @@ spec:
   podSelector:
     matchExpressions:
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [backend, keycloak, recorder, sfu-controlplane, backup] }
+      - { key: app.kubernetes.io/component, operator: In, values: [backend, keycloak, recorder, sfu-controlplane, backup, ffmpeg-transcode, ffmpeg-merge, transcript, transcript-recovery] }
   policyTypes: [Egress]
   egress:
     - ports:
@@ -170,5 +172,25 @@ spec:
           port: {{ .Values.sfu.kubernetes.signallingPort }}
           endPort: {{ add .Values.sfu.kubernetes.signallingPort .Values.sfu.kubernetes.autoscaling.maxReplicas -1 }}
         {{- end }}
+{{- end }}
+{{- if .Values.transcription.enabled }}
+---
+# The transcription controller scales the worker through the Kubernetes API: the API server's
+# address (443 through the "kubernetes" Service, 6443 on most nodes once translated).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-transcript-control
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript-control") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
 {{- end }}
 {{- end }}

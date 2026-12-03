@@ -23,6 +23,22 @@ jobs:
           image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' compose/docker-compose.yml | head -1)
           docker pull "$image"
           tests/backup.sh
+      # The chart's own scripts (queue relay, transcription controller) against fake services.
+      - run: tests/scripts.sh
+
+  # The application's main fits the infrastructure contract. Fails when the application needs
+  # something this template does not provide yet: classify it in contract/ochocast.toml.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: main
+          path: ochocast-src
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
+      - run: python3 contract/check.py ochocast-src
 
   terraform:
     runs-on: ubuntu-latest
@@ -57,15 +73,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The application commit the template is tested with: appVersion in the chart.
-      - id: app
-        run: |
-          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
+      # The template follows the application's main branch (docs/versions.md).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: ${{ steps.app.outputs.commit }}
+          ref: main
           path: ochocast-src
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
       # Uses the backend image compose.sh just built.
       - run: tests/bootstrap.sh
@@ -74,35 +88,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - id: app
-        run: |
-          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: ${{ steps.app.outputs.commit }}
+          ref: main
           path: ochocast-src
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/live.sh
 
   chart-e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - id: app
-        run: |
-          echo "commit=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: ${{ steps.app.outputs.commit }}
+          ref: main
           path: ochocast-src
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.2.0
       - run: |
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
-      # Built from the same commit as the published images, so the job does not depend on them.
+      # Built from the application's main, so the job does not depend on published images.
       - run: |
           docker build -q -t ochocast-frontend:local ochocast-src/frontend
           docker build -q -t ochocast-backend:local ochocast-src/backend

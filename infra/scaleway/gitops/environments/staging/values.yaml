@@ -3,10 +3,10 @@
 # Argo CD renders with "helm template": every Secret the chart would generate is given here instead.
 host: staging.example.org
 
-# Images: the public ones this repository publishes (chart defaults). The tag is an application commit published by .github/workflows/images.yml
-# (any appVersion this repository has had).
-image:
-  tag: "1c9aeeca9eb708d202b1f1e14269904f1066b8d1"
+# Images: the public ones this repository publishes (chart defaults), tag "contract-<N>": the newest
+# application commit that passed this template's tests. Kubernetes pulls it again when a pod starts,
+# so restart the Deployments to take a newer build (docs/versions.md). To freeze staging on a build,
+# set image.tag to its "sha-<commit>" tag.
 
 # One of each: staging only checks a version before production.
 

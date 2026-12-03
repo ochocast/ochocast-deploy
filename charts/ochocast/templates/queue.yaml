@@ -1,0 +1,110 @@
+{{- if include "ochocast.queue.bundled" . }}
+{{- $name := printf "%s-queue" (include "ochocast.fullname" .) -}}
+{{- $q := .Values.transcoding.queue.bundled -}}
+# The job queues of the transcoding and merge workers: ElasticMQ, which speaks the SQS query API the
+# application uses. It keeps messages in memory only (the backend sends again the jobs nobody claimed),
+# listens on the pod's loopback, and ghostunnel serves it over HTTPS (the application refuses plain HTTP).
+# It checks no credentials: every job is signed with TRANSCODING_DISPATCH_SECRET, so a forged message
+# is refused by the worker, and network policies keep other pods out.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: queue
+data:
+  elasticmq.conf: |
+    include classpath("application.conf")
+    node-address {
+      protocol = https
+      host = "{{ $name }}"
+      port = 8443
+      context-path = ""
+    }
+    rest-sqs {
+      enabled = true
+      bind-port = 9324
+      bind-hostname = "127.0.0.1"
+    }
+    rest-stats.enabled = false
+    aws {
+      region = elasticmq
+      accountId = 000000000000
+    }
+    queues {
+      {{- range (list "transcode" "merge") }}
+      {{ . }}-dead {}
+      {{ . }} {
+        # Above a job's deadline (55 minutes), so a job is never handed to two workers at once.
+        defaultVisibilityTimeout = 3900 seconds
+        receiveMessageWait = 0 seconds
+        deadLettersQueue {
+          name = "{{ . }}-dead"
+          maxReceiveCount = {{ $q.maxReceiveCount }}
+        }
+      }
+      {{- end }}
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: queue
+spec:
+  # Messages live in this one pod's memory.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "queue") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "queue") | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%d" (int $q.maxReceiveCount) | sha256sum }}
+    spec:
+      {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) | nindent 6 }}
+      containers:
+        - name: elasticmq
+          image: {{ $q.image | quote }}
+          imagePullPolicy: IfNotPresent
+          readinessProbe:
+            tcpSocket: { port: 9324 }
+            periodSeconds: 10
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $q.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /opt/elasticmq.conf, subPath: elasticmq.conf, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+        {{- include "ochocast.tlsSidecar" (dict "root" . "target" 9324) | nindent 8 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: tmp
+          emptyDir: {}
+        {{- include "ochocast.tlsSidecar.volume" . | nindent 8 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: queue
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "queue") | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+{{- end }}

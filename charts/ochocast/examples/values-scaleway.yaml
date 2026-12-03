@@ -4,6 +4,7 @@ host: live.example.org
 
 image:
   registry: rg.fr-par.scw.cloud/your-namespace
+  # Default "contract-<N>": the newest tested build. Pin a build to change only on purpose.
   tag: sha-0123456789ab
   pullSecrets:
     - name: scaleway-registry
@@ -40,6 +41,22 @@ sfu:
     workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
     managedTag: sfu-worker-production
     maxWorkers: 1
+
+# Jobs go through Scaleway Queues (SQS API) instead of the bundled queue; the workers run in the
+# cluster. The two queues and their credentials come from infra/scaleway (Messaging and Queuing).
+transcoding:
+  enabled: true
+  queue:
+    mode: external
+    external:
+      endpoint: https://sqs.mnq.fr-par.scaleway.com
+      region: fr-par
+      transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode
+      mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge
+      existingSecret: ochocast-queue  # keys: accessKey, secretKey
+
+transcription:
+  enabled: true
 
 ingress:
   className: traefik                  # HTTP to HTTPS redirect done by Traefik (infra/scaleway/platform)
