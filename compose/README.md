@@ -9,7 +9,7 @@ Images are built from a checkout of the Ochocast repository.
 
 ```bash
 git clone https://github.com/ochocast/ochocast ../../ochocast   # or set OCHOCAST_SRC in .env
-./gen-secrets.sh
+./gen-secrets.sh                                               # warns if the checkout does not fit this template
 docker compose up -d --build
 ```
 
@@ -36,8 +36,9 @@ Keycloak reads `keycloak/ochocast-realm.json` **only on its first start**. If yo
 afterwards, edit the `ochocast` client's redirect URI and web origin in the admin console. The
 recorder no longer signs in: an older install can delete its `recorder` user in the admin console and
 turn off "Direct access grants" on `nest-back`, and `KC_RECORDER_PASSWORD` can leave `.env`.
-After updating this folder, run `./gen-secrets.sh` again: it adds the settings a newer version needs
-(for example `SFU_CONTROL_TOKEN`) and keeps the existing ones.
+After updating this folder or the application, run `./gen-secrets.sh` again: it adds the settings a
+newer version needs (for example `SFU_CONTROL_TOKEN`), keeps the existing ones, and warns if the
+application checkout does not fit this template (`contract/check.py`, `docs/versions.md`).
 
 ## Live streaming
 

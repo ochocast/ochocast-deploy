@@ -39,11 +39,15 @@ About 20 minutes, most of it waiting for the first build. No account or cloud ne
 
    ```bash
    mkdir ochocast-test && cd ochocast-test
-   git clone https://github.com/ochocast/ochocast
    git clone https://github.com/ochocast/ochocast-deploy
+   git clone https://github.com/ochocast/ochocast
+   python3 ochocast-deploy/contract/check.py ochocast
    ```
 
-   The Compose file builds the application from `../../ochocast`, so the folder names matter.
+   The Compose file builds the application from `../../ochocast`, so the folder names matter. The
+   last line checks the application fits this template ([`docs/versions.md`](docs/versions.md)): it
+   prints "ok" or what the application needs that the template does not give yet.
+   `./gen-secrets.sh` runs the same check.
 
 2. Create the settings file with random passwords:
 
@@ -101,6 +105,7 @@ checkout fits: `python3 contract/check.py ../../ochocast` from this repository.
 
 The chart uses the images this repository publishes
 ([`docs/operations.md`](docs/operations.md#images)) and runs PostgreSQL and Keycloak in the release.
+`tests/images.sh` checks you can pull them without credentials.
 Create the namespace and the Secret for your S3 storage, then install:
 
 ```bash
@@ -227,6 +232,7 @@ tests/chart.sh       Chart contract tests (needs helm)
 tests/scripts.sh     The chart's queue relay and worker controller against fake services (needs helm, Python 3.11)
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
+tests/images.sh      Anyone can pull the seven default images for appVersion (needs curl, jq)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
 tests/bootstrap.sh   Empty-database bootstrap on a real PostgreSQL: a used database is never synchronised (needs docker)
 tests/backup.sh      Failures injected into the backup commands of the chart and Compose (needs helm, docker, python3)

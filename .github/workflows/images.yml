@@ -13,6 +13,8 @@ name: images
 # 4. promote: moves "contract-<N>", the chart's default tag (appVersion), to those images.
 # Runs every hour (it stops after the contract check when contract-<N> already is the application's
 # newest commit), when the chart or the contract change here, or by hand for any application ref.
+# 5. public: anyone can pull the seven images under contract-<N> (tests/images.sh); fails while a
+#    package is private.
 # Verify an image:
 #   cosign verify ghcr.io/<repository>/<name>:contract-1 \
 #     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@refs/heads/main$' \
@@ -299,3 +301,12 @@ jobs:
             [ "$moved" = "$digest" ] || { echo "::error::$i: $TO is $moved, not the tested $digest"; exit 1; }
             echo "$i:$TO -> $FROM ($digest)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # The chart pulls these images without credentials: fail while a package is still private.
+  public:
+    needs: [contract, promote]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Anyone can pull the seven images (docs/operations.md, "Images")
+        run: tests/images.sh "ghcr.io/${{ github.repository }}" "contract-${{ needs.contract.outputs.contract }}"

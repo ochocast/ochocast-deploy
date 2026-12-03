@@ -6,16 +6,24 @@ This repository publishes seven images, built for amd64 and arm64 from the appli
 (`.github/workflows/images.yml`, [`versions.md`](versions.md)):
 `ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,sfu-controlplane,sfu,live-recorder,ffmpeg-worker,transcript}`.
 Each commit is tagged `sha-<12 characters>`; `contract-<N>`, the chart's default, is the newest one that
-fits this template and passed its end-to-end test. A plain install needs no build and no registry
-of your own.
+fits this template and passed its end-to-end test. They are the chart's defaults, so a plain install
+needs no build, no registry of your own and no pull credentials, for the chart's pods as for the SFU
+worker VMs of `sfu.mode=scaleway`. Check with `tests/images.sh`: it fails when an image is private or
+missing for the chart's tag. A release tag is refused while it fails.
 
-The first time a package is published it is private: an organisation admin makes each of the seven
-packages public once (package settings > visibility).
+A newly published package is private. Once, an admin of the package (an organisation owner, or an
+admin of this repository when the package inherits its access) makes each of the seven public: on
+GitHub, organisation > Packages > `ochocast-deploy/<name>` > Package settings > Change visibility >
+Public. Visibility is per package, and the organisation must allow public packages (organisation
+settings > Packages). The last job of `images.yml`, "public", fails until then. A visibility change
+applies to every published tag.
 
 ### Building your own
 
-To run a modified application, build the images and push them to a registry you control. The chart
-expects `<registry>/<name>:<tag>` with these names:
+To run a modified application, or to keep images in a registry you control, build them and push them
+there; set `image.registry` and `image.tag`, and `image.pullSecrets` (plus `SFU_REGISTRY_USERNAME` and
+`SFU_REGISTRY_PASSWORD` in the `sfu-controlplane` Secret, for worker VMs) if the registry is private.
+The chart expects `<registry>/<name>:<tag>` with these names:
 
 ```bash
 REGISTRY=ghcr.io/your-org TAG=sha-$(git -C ochocast rev-parse --short=12 HEAD)

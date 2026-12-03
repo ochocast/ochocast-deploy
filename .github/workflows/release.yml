@@ -1,6 +1,7 @@
 name: release
 
-# On a version tag (v0.3.0...): checks the tag matches the chart version, publishes the chart as a
+# On a version tag (v0.3.0...): checks the tag matches the chart version and that anyone can pull the
+# chart's default images, publishes the chart as a
 # signed OCI artifact, and creates the GitHub release. Install a release:
 #   helm install ochocast oci://ghcr.io/<owner>/charts/ochocast --version 0.3.0 -n ochocast ...
 on:
@@ -27,6 +28,8 @@ jobs:
           version=$(sed -n 's/^version: //p' charts/ochocast/Chart.yaml)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but chart version $version"; exit 1; }
       - run: tests/chart.sh
+      # The chart's default images, for its appVersion, must be public and published.
+      - run: tests/images.sh
       - name: Publish and sign the chart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
