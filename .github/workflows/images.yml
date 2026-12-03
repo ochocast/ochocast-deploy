@@ -31,6 +31,253 @@ on:
         description: Application branch, tag or commit to build
         default: main
       promote:
+        description: Move contract-<N> to it when the test passes
+        type: boolean
+        default: true
+
+# One run at a time: an older commit never overwrites a newer promotion.
+concurrency:
+  group: images
+  cancel-in-progress: false
+
+# Actions are pinned to commits (a tag can be moved); the comment names the release.
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      commit: ${{ steps.app.outputs.commit }}
+      tag: ${{ steps.app.outputs.tag }}
+      contract: ${{ steps.app.outputs.contract }}
+      current: ${{ steps.current.outputs.current }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ github.event.client_payload.sha || inputs.ref || 'main' }}
+          path: app
+          # The application repository is private while the project is in progress: a read-only
+          # token for it (docs/versions.md). Empty works once it is public.
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
+      - id: app
+        run: |
+          contract=$(sed -n 's/^contract = \([0-9][0-9]*\)$/\1/p' contract/ochocast.toml)
+          app_version=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
+          if [ "$app_version" != "contract-$contract" ]; then
+            echo "::error::Chart.yaml appVersion is $app_version, contract/ochocast.toml says contract $contract"; exit 1
+          fi
+          commit=$(git -C app rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${commit:0:12}" >> "$GITHUB_OUTPUT"
+          echo "contract=$contract" >> "$GITHUB_OUTPUT"
+      - run: |
+          set -o pipefail
+          python3 contract/check.py app | tee -a "$GITHUB_STEP_SUMMARY"
+      # The nightly run stops when contract-<N> already is this commit.
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: github.event_name == 'schedule'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: current
+        if: github.event_name == 'schedule'
+        run: |
+          r=ghcr.io/${{ github.repository }}/ochocast-backend
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest; }
+          a=$(digest "$r:${{ steps.app.outputs.tag }}"); b=$(digest "$r:contract-${{ steps.app.outputs.contract }}")
+          if [ -n "$a" ] && [ "$a" = "$b" ]; then echo "current=true" >> "$GITHUB_OUTPUT"; echo "contract-${{ steps.app.outputs.contract }} is already ${{ steps.app.outputs.tag }}"; fi
+
+  build:
+    needs: contract
+    if: needs.contract.outputs.current != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write          # keyless signing
+      security-events: write   # vulnerability reports to code scanning
+      actions: read            # required by the code scanning upload
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ochocast-frontend, context: frontend, file: frontend/Dockerfile }
+          - { name: ochocast-backend, context: backend, file: backend/Dockerfile }
+          - { name: sfu-controlplane, context: sfuServer, file: sfuServer/Dockerfile.controlplane }
+          # Worker VMs pull "<registry>/sfu:<tag>": the name is fixed by the app's bootstrap script.
+          - { name: sfu, context: sfuServer, file: sfuServer/Dockerfile.sfu }
+          - { name: live-recorder, context: liveRecoder, file: liveRecoder/Dockerfile }
+          - { name: ffmpeg-worker, context: ffmpegServer, file: ffmpegServer/Dockerfile }
+          # CPU build; the "gpu" target needs CUDA nodes (docs/known-issues.md).
+          - { name: transcript, context: ffmpegServer, file: ffmpegServer/Dockerfile.transcript, target: cpu }
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+      TAG: ${{ needs.contract.outputs.tag }}
+      # Select the platform from the registry index, never a single-platform image in the local daemon.
+      TRIVY_IMAGE_SRC: remote
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # A commit is built once: the nightly run of an unchanged main only tests and promotes.
+      - id: exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.exists.outputs.found != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ needs.contract.outputs.commit }}
+          path: app
+          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
+      - if: steps.exists.outputs.found != 'true'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - if: steps.exists.outputs.found != 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      # Pushed under a run-specific candidate tag: nothing a deployment pulls until both gates pass.
+      # Candidate tags need a registry retention policy.
+      - id: build
+        if: steps.exists.outputs.found != 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: app/${{ matrix.context }}
+          file: app/${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.IMAGE }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.contract.outputs.commit }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=Ochocast ${{ matrix.name }}, built from github.com/ochocast/ochocast@${{ needs.contract.outputs.commit }} (MIT)
+      - name: Scan amd64 (report)
+        id: report_amd64
+        if: steps.exists.outputs.found != 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy-${{ matrix.name }}-amd64.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+      - name: Scan arm64 (report)
+        id: report_arm64
+        if: steps.exists.outputs.found != 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy-${{ matrix.name }}-arm64.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          skip-setup-trivy: true
+      - name: Scan amd64 (critical gate)
+        if: steps.exists.outputs.found != 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      - name: Scan arm64 (critical gate)
+        if: steps.exists.outputs.found != 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      # Only after both gates, only from main: sign the scanned digest and give it its sha- tag.
+      - name: Sign and tag the scanned digest
+        if: steps.exists.outputs.found != 'true' && github.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          docker buildx imagetools create --prefer-index=false \
+            --metadata-file "$RUNNER_TEMP/promoted.json" --tag "$IMAGE:$TAG" "$IMAGE@$DIGEST"
+          promoted=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/promoted.json")
+          if [ "$promoted" != "$DIGEST" ]; then
+            echo "::error::Tagged digest differs from the scanned and signed digest"; exit 1
+          fi
+      # Reports are kept whatever the gates say.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.exists.outputs.found != 'true'
+        with:
+          name: trivy-${{ matrix.name }}
+          path: trivy-${{ matrix.name }}-*.sarif
+          if-no-files-found: warn
+      # Code scanning is unavailable on private repositories without Advanced Security: never let
+      # that fail the job.
+      - if: ${{ !cancelled() && steps.report_amd64.outcome == 'success' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-${{ matrix.name }}-amd64.sarif
+          category: image-${{ matrix.name }}-amd64
+      - if: ${{ !cancelled() && steps.report_arm64.outcome == 'success' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-${{ matrix.name }}-arm64.sarif
+          category: image-${{ matrix.name }}-arm64
+
+  e2e:
+    needs: [contract, build]
+    # sha- tags exist only for runs on main (a manual run on a branch only builds and scans).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
+          sudo chmod +x /usr/local/bin/k3d
+      # The published images of this commit, imported into the cluster (works while packages are private).
+      - run: |
+          for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu; do
+            docker pull -q "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}"
+            name=$i; case $i in ochocast-*) ;; *) name=ochocast-$i ;; esac
+            docker tag "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}" "$name:local"
+          done
+      - run: LOCAL_IMAGES=1 tests/k3d.sh
+
+  promote:
     needs: [contract, e2e]
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.promote)
     runs-on: ubuntu-latest

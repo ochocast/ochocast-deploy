@@ -22,4 +22,7 @@ cosign verify ghcr.io/ochocast/ochocast-deploy/ochocast-backend:contract-1 \
 ```
 
 The chart itself (`oci://ghcr.io/ochocast/charts/ochocast`) is signed the same way by
-`.github/workflows/release.yml`.
+`.github/workflows/release.yml`, from the release tag: its identity ends in `@refs/tags/v<version>`.
+
+An image is signed, and gets its commit tag, only after both platforms pass the vulnerability gate.
+Tags named `candidate-*` are builds that may have failed it: do not deploy them.
