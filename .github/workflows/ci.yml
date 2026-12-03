@@ -37,7 +37,6 @@ jobs:
           repository: ochocast/ochocast
           ref: main
           path: ochocast-src
-          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - run: python3 contract/check.py ochocast-src
 
   terraform:
@@ -79,7 +78,6 @@ jobs:
           repository: ochocast/ochocast
           ref: main
           path: ochocast-src
-          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
       # Uses the backend image compose.sh just built.
       - run: tests/bootstrap.sh
@@ -93,7 +91,6 @@ jobs:
           repository: ochocast/ochocast
           ref: main
           path: ochocast-src
-          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/live.sh
 
   chart-e2e:
@@ -105,7 +102,6 @@ jobs:
           repository: ochocast/ochocast
           ref: main
           path: ochocast-src
-          token: ${{ secrets.OCHOCAST_APP_TOKEN || github.token }}
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.2.0

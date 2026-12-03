@@ -27,8 +27,9 @@ longer reads.
 
 ## Image tags
 
-[`.github/workflows/images.yml`](../.github/workflows/images.yml) runs on every merge to the
-application's `main` (and every night, and when the chart changes here):
+[`.github/workflows/images.yml`](../.github/workflows/images.yml) runs every hour on the application's
+`main` (it stops after the check when `contract-N` already is its newest commit), and when the chart
+or the contract change here:
 
 1. checks the commit against the contract;
 2. builds the seven images and publishes them as `sha-<12 characters of the commit>`, signed, with
@@ -71,16 +72,10 @@ so sites still on the previous chart keep working until they upgrade.
 ## The rule on the application repository
 
 The application checks every pull request against this repository's `main`, so nothing merges there
-that deployments cannot run, and tells this repository when `main` moves. Copy
+that deployments cannot run. Both repositories are public: no token or secret is needed. Copy
 [`contract/ochocast-app-workflow.yml`](../contract/ochocast-app-workflow.yml) to
-`.github/workflows/infra-contract.yml` in the application, then:
-
-- add a secret `OCHOCAST_DEPLOY_TOKEN` there: a fine-grained token on `ochocast/ochocast-deploy` with
-  **Contents: read and write** (read for the check while this repository is private, write to send
-  the `repository_dispatch` that starts the image workflow);
-- add a secret `OCHOCAST_APP_TOKEN` here: a fine-grained token on `ochocast/ochocast` with
-  **Contents: read** (only while the application is private);
-- protect the application's `main`: the status check `infra-contract / contract` is required.
+`.github/workflows/infra-contract.yml` in the application, then protect its `main`: the status check
+`infra-contract / contract` is required. This repository picks up each merge within the hour.
 
 And this rule for people and agents working on the application (its `CONTRIBUTING.md` or
 `CLAUDE.md`):

@@ -1,7 +1,7 @@
 # Copy to .github/workflows/infra-contract.yml in ochocast/ochocast (docs/versions.md in
 # ochocast/ochocast-deploy). Each pull request is checked against the deployment template's
-# infrastructure contract; each merge to main tells the template to build, test and publish it.
-# Secret OCHOCAST_DEPLOY_TOKEN: fine-grained token on ochocast/ochocast-deploy, Contents read and write.
+# infrastructure contract: it cannot merge something deployments do not provide. No secret needed.
+# The template picks up each merge to main by itself (its image workflow runs every hour).
 name: infra-contract
 
 on:
@@ -21,15 +21,5 @@ jobs:
         with:
           repository: ochocast/ochocast-deploy
           path: .ochocast-deploy
-          token: ${{ secrets.OCHOCAST_DEPLOY_TOKEN }}
       - run: python3 .ochocast-deploy/contract/check.py . | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash -o pipefail {0}
-
-  publish:
-    if: github.event_name == 'push'
-    needs: contract
-    runs-on: ubuntu-latest
-    steps:
-      - run: gh api repos/ochocast/ochocast-deploy/dispatches -f event_type=ochocast-main -f "client_payload[sha]=$GITHUB_SHA"
-        env:
-          GH_TOKEN: ${{ secrets.OCHOCAST_DEPLOY_TOKEN }}
