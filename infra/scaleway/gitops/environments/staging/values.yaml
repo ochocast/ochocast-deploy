@@ -6,7 +6,7 @@ host: staging.example.org
 # Images: the public ones this repository publishes (chart defaults). The tag is an application commit published by .github/workflows/images.yml
 # (any appVersion this repository has had).
 image:
-  tag: "65eddd5ac2e2f157b6c39dccc1d0107f64ecace7"
+  tag: "1c9aeeca9eb708d202b1f1e14269904f1066b8d1"
 
 # One of each: staging only checks a version before production.
 
@@ -34,7 +34,7 @@ objectStorage:
 oidc:
   existingSecret: ochocast-oidc     # key: clientSecret
   bundled:
-    existingSecret: ochocast-keycloak  # keys: adminPassword, recorderPassword
+    existingSecret: ochocast-keycloak  # key: adminPassword
     replicas: 1
     # Accounts are created by an administrator or come from the company's identity provider.
     registrationAllowed: false
@@ -49,12 +49,16 @@ oidc:
       existingSecret: ochocast-keycloak-db  # key: password
 
 recorder:
-  enabled: true                     # its recordings volume uses the platform's scw-bssd StorageClass
+  enabled: true                     # a recorder on each worker VM, next to its SFU
+  sharedSecret:
+    existingSecret: recording-shared-secret  # key: secret
 
 sfu:
   mode: scaleway
   controlToken:
     existingSecret: sfu-control-token  # key: token
+  webhookSecret:
+    existingSecret: sfu-webhook-secret  # key: secret
   scaleway:
     host: sfu-staging.example.org
     credentialsSecret: sfu-controlplane

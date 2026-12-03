@@ -47,6 +47,7 @@
           }
         },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "recordingUploadSizeLimit": { "type": "string", "pattern": "^[0-9]+Gi$" },
         "corsAllowedOrigins": { "type": "array", "items": { "$ref": "#/definitions/url" } },
         "recordingUrl": { "type": "string" },
         "extraEnv": { "type": "array" }
@@ -140,7 +141,11 @@
     },
     "recorder": {
       "type": "object",
-      "properties": { "enabled": { "type": "boolean" } }
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "sharedSecret": { "type": "object", "properties": { "existingSecret": { "type": "string" } } },
+        "shutdownGraceSeconds": { "type": "integer", "minimum": 0 }
+      }
     },
     "sfu": {
       "type": "object",
@@ -148,6 +153,7 @@
       "properties": {
         "mode": { "enum": ["none", "external", "scaleway", "kubernetes"] },
         "controlToken": { "type": "object", "properties": { "existingSecret": { "type": "string" } } },
+        "webhookSecret": { "type": "object", "properties": { "existingSecret": { "type": "string" } } },
         "external": {
           "type": "object",
           "properties": { "url": { "$ref": "#/definitions/url" } }
@@ -157,6 +163,7 @@
           "properties": {
             "host": { "$ref": "#/definitions/hostname" },
             "maxWorkers": { "type": "integer", "minimum": 1 },
+            "recorderPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
             "iceRelayOnly": { "type": "boolean" }
           }
         },
@@ -165,6 +172,7 @@
           "properties": {
             "host": { "$ref": "#/definitions/hostname" },
             "publicIP": { "type": "string", "pattern": "^[0-9a-fA-F.:]*$" },
+            "backendUrl": { "type": "string" },
             "signallingPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
             "iceUdpPortMin": { "type": "integer", "minimum": 1024, "maximum": 65535 },
             "udpPortsPerWorker": { "type": "integer", "minimum": 2 },

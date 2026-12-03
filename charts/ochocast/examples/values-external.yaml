@@ -39,10 +39,16 @@ sfu:
     url: https://sfu.example.org
   controlToken:
     existingSecret: sfu-control       # key: token (the SFU_CONTROL_TOKEN of your control plane)
+  webhookSecret:
+    existingSecret: sfu-webhook       # key: secret (the SFU_WEBHOOK_SECRET of your workers)
 
 backend:
   replicas: 1
   recordingUrl: http://recorder.internal.example.org:8080
+
+recorder:
+  sharedSecret:
+    existingSecret: recording-shared  # key: secret (the RECORDING_SHARED_SECRET of your recorder)
 
 ingress:
   className: nginx

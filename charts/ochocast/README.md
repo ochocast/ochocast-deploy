@@ -42,9 +42,12 @@ follow [`docs/production.md`](../../docs/production.md). Upgrading: [`docs/upgra
 | `oidc.mode` | `bundled` (Keycloak in the release on `<host>/auth`, default) or `external` (`oidc.serverUrl`, `realm`, `existingSecret`) |
 | `oidc.bundled.*` | `replicas` (a cluster above 1), `registrationAllowed`, `smtp`, its own `database` |
 | `backend.replicas`, `backend.autoscaling` | above 1 needs `redis.mode` (`bundled` or `external`): the chat shares its rooms through Redis |
-| `recorder.enabled` | records lives and publishes them as videos (needs `sfu.mode` other than `none`) |
+| `recorder.enabled` | records the lives of armed tracks as segments for the organizer (needs `sfu.mode` other than `none`): one shared pod, or one on each worker VM with `sfu.mode=scaleway` |
+| `recorder.sharedSecret.existingSecret` | `RECORDING_SHARED_SECRET`, between the backend and the recorder (generated when empty) |
+| `backend.recordingUploadSizeLimit` | node disk each backend pod may use for segments on their way to S3 (20Gi, at least 8Gi) |
 | `sfu.mode` | `none`, `external` (`sfu.external.url`), `scaleway` (worker VMs on demand) or `kubernetes` (worker pods, autoscaled) |
 | `sfu.controlToken.existingSecret` | the token the SFU's internal API requires (generated when empty) |
+| `sfu.webhookSecret.existingSecret` | `SFU_WEBHOOK_SECRET`, for the workers' "live started/stopped" notifications (generated when empty) |
 | `ingress.*` | class, annotations, TLS Secret or cert-manager `clusterIssuer` |
 | `networkPolicy.enabled` | default-deny policies, only if your CNI enforces them |
 | `securityContext.enabled` | non-root, read-only, capability-free containers (on by default) |
@@ -58,8 +61,8 @@ reject wrong types and missing combinations before anything is applied.
 - Migrations run in the backend's `db-migrate` init container, once per rollout, under a database
   lock (`files/db-migrate.js`). On an empty database it first builds the schema the migration
   history cannot replay (`files/db-bootstrap.sh`).
-- Generated secrets (database passwords, Keycloak's client secret, admin and recorder passwords,
-  the SFU control token) are created once and kept (`helm.sh/resource-policy: keep`). Under Argo CD
+- Generated secrets (database passwords, Keycloak's client secret and admin password, the SFU control
+  token, the recording and webhook secrets) are created once and kept (`helm.sh/resource-policy: keep`). Under Argo CD
   or `helm template`, set the matching `existingSecret`: a generated value would change on every render.
 - The bundled Keycloak imports `files/ochocast-realm.json` on its first start (same file as
   Compose). Its admin console is not routed: `helm status` prints the port-forward command and how

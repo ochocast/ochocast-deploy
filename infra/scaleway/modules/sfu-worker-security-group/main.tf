@@ -23,6 +23,17 @@ resource "scaleway_instance_security_group" "sfu_worker" {
     }
   }
 
+  # Backend and control plane -> the recorder next to the SFU on the worker (signed requests).
+  dynamic "inbound_rule" {
+    for_each = toset(var.controlplane_source_cidrs)
+    content {
+      action   = "accept"
+      protocol = "TCP"
+      port     = var.recorder_port
+      ip_range = inbound_rule.value
+    }
+  }
+
   dynamic "inbound_rule" {
     for_each = var.enable_direct_udp_ingress ? [1] : []
     content {

@@ -7,7 +7,7 @@
 {{- end }}
 {{- if not $kc.existingSecret }}
 ---
-{{ include "ochocast.generatedSecret" (dict "root" . "name" (include "ochocast.keycloak.secretName" .) "component" "keycloak" "keys" (list "adminPassword" "recorderPassword")) }}
+{{ include "ochocast.generatedSecret" (dict "root" . "name" (include "ochocast.keycloak.secretName" .) "component" "keycloak" "keys" (list "adminPassword")) }}
 {{- end }}
 ---
 apiVersion: v1
@@ -116,9 +116,6 @@ spec:
             - name: KC_BACKEND_CLIENT_SECRET
               valueFrom:
                 secretKeyRef: { name: {{ include "ochocast.oidc.secretName" . }}, key: clientSecret }
-            - name: KC_RECORDER_PASSWORD
-              valueFrom:
-                secretKeyRef: { name: {{ include "ochocast.keycloak.secretName" . }}, key: recorderPassword }
             - { name: KEYCLOAK_REGISTRATION_ALLOWED, value: {{ $kc.registrationAllowed | quote }} }
             {{- with $kc.smtp }}
             - { name: KEYCLOAK_EMAIL_ENABLED, value: {{ ternary "true" "false" (not (empty .host)) | quote }} }

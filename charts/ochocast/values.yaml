@@ -51,6 +51,10 @@ backend:
   corsAllowedOrigins: []
   # -- A live recorder you run elsewhere (RECORDING_VM_URL). Ignored when recorder.enabled is true.
   recordingUrl: ""
+  # -- Scratch disk (emptyDir on the node) for recording segments on their way to S3, per backend pod.
+  # A segment can reach 8 GB. A pod past this limit is evicted, so allow for the segments of lives ending
+  # at the same time, and check that the nodes have this much free disk. At least 8Gi, written in Gi.
+  recordingUploadSizeLimit: 20Gi
   # -- Extra environment variables, standard Kubernetes "env" syntax.
   extraEnv: []
   resources:
@@ -135,7 +139,7 @@ objectStorage:
 
 oidc:
   # -- "bundled" runs Keycloak in the release, served on <host>/auth with the ochocast realm imported
-  # (sign-up open, the browser and API clients, the recorder account). Only that realm is public: the
+  # (the browser and API clients). Only that realm is public: the
   # admin console is reached with kubectl port-forward (see NOTES). "external" points to your Keycloak.
   mode: bundled
   # -- REQUIRED in external mode. Keycloak base URL, reachable by browsers and by the backend. Example: https://auth.example.org
@@ -144,7 +148,7 @@ oidc:
   realm: ""
   # -- Public client used by the browser (authorization code + PKCE). Bundled: keep the default.
   frontendClientId: ochocast
-  # -- Confidential client used by the backend and the recorder. Bundled: keep the default.
+  # -- Confidential client used by the backend. Bundled: keep the default.
   backendClientId: nest-back
   # -- Secret holding the backend client secret under the key "clientSecret". REQUIRED in external mode.
   # Bundled: leave empty to let the chart generate one, but set it with Argo CD or any "helm template" workflow.
@@ -153,8 +157,8 @@ oidc:
   tokenValidation: OFFLINE
   bundled:
     image: quay.io/keycloak/keycloak:26.3.5@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
-    # -- Secret with "adminPassword" (user "admin") and "recorderPassword" (user "recorder"). Leave empty to
-    # let the chart generate it; set it with Argo CD or any "helm template" workflow.
+    # -- Secret with "adminPassword" (user "admin"). Leave empty to let the chart generate it; set it with
+    # Argo CD or any "helm template" workflow.
     existingSecret: ""
     # -- Keycloak pods. Above 1 they form a cluster (sessions shared, discovery through the database).
     replicas: 1
@@ -190,17 +194,24 @@ oidc:
       limits: { cpu: 1000m, memory: 1Gi }
 
 recorder:
-  # -- Records lives to MP4 and publishes them as videos (the "record" switch of a track). Needs live
-  # streaming (sfu.mode other than none). It signs in as the realm user "recorder" through the backend client.
+  # -- Records the lives of armed tracks to MP4 and uploads them to the backend as segments for the
+  # organizer. Needs live streaming (sfu.mode other than none). sfu.mode=kubernetes or external: one
+  # shared recorder pod. sfu.mode=scaleway: a recorder on each worker VM and no pod here; the settings
+  # below other than image.tag and sharedSecret do not apply, and the image name is fixed to
+  # "<registry>/live-recorder" by the worker bootstrap script.
   enabled: false
   image:
     repository: live-recorder
     tag: ""
-  # -- External Keycloak only: Secret with the recorder user's password under "recorderPassword". That user must
-  # exist in your realm, and the backend client must allow direct access grants (see compose/keycloak/ochocast-realm.json).
-  existingSecret: ""
+  # -- RECORDING_SHARED_SECRET, shared by the backend and the recorder: the backend signs its calls with
+  # it, the recorder presents it when uploading. Secret with the value under "secret"; empty = generated
+  # (set it with Argo CD or any "helm template" workflow, or with a recorder you run elsewhere).
+  sharedSecret:
+    existingSecret: ""
+  # -- On SIGTERM the recorder waits this long for its uploads to finish.
+  shutdownGraceSeconds: 600
   persistence:
-    # -- Recordings stay on this disk until they are published. Without it a restart during a live loses that recording.
+    # -- Recordings stay on this disk until the backend accepts them. Without it a restart loses them.
     enabled: true
     size: 20Gi
     storageClassName: ""
@@ -221,6 +232,12 @@ sfu:
   # (set it with Argo CD or any "helm template" workflow). sfu.mode=external: give the token your
   # control plane uses.
   controlToken:
+    existingSecret: ""
+  # -- SFU_WEBHOOK_SECRET, shared by the backend and the workers: a worker presents it when it tells the
+  # backend a live started or stopped, which starts and stops the recording of armed tracks. Secret with
+  # the value under "secret"; empty = generated (set it with Argo CD or any "helm template" workflow).
+  # sfu.mode=external: give the value your workers use, and set their BACKEND_URL to this site's public URL.
+  webhookSecret:
     existingSecret: ""
   external:
     # -- Control plane URL, e.g. https://sfu.example.org
@@ -252,6 +269,9 @@ sfu:
     iceUdpPortMin: "50000"
     iceUdpPortMax: "50100"
     stunServers: "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+    # -- Port of the recorder on each worker VM (recorder.enabled). The backend and the control plane call
+    # it from the cluster nodes: must match recorder_port in infra/scaleway/sfu-support.
+    recorderPort: 8083
     persistence:
       # -- Keeps room/worker state across restarts. Needs a StorageClass.
       enabled: true
@@ -283,6 +303,11 @@ sfu:
     udpPortsPerWorker: 50
     # -- Empty = the SFU's defaults (Google's public STUN servers).
     stunServers: ""
+    # -- URL workers use to tell the backend a live started or stopped. Empty = the site's public URL,
+    # through the ingress: workers use the node's network, which network policies do not let reach the
+    # backend's pods directly. Nodes must resolve and trust that URL (trustedCA for a private CA). If they
+    # cannot and network policies are off, use the backend's Service, http://<release>-backend.<namespace>.svc
+    backendUrl: ""
     autoscaling:
       minReplicas: 1
       maxReplicas: 4

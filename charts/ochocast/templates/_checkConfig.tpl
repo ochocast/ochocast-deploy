@@ -19,14 +19,28 @@
 {{- if or (not $v.oidc.serverUrl) (not $v.oidc.realm) (not $v.oidc.existingSecret) -}}
 {{- fail "oidc.mode=external needs oidc.serverUrl, oidc.realm and oidc.existingSecret (a Keycloak realm, see docs/architecture.md), or use oidc.mode=bundled" -}}
 {{- end -}}
-{{- if and $v.recorder.enabled (not $v.recorder.existingSecret) -}}
-{{- fail "recorder.enabled with oidc.mode=external needs recorder.existingSecret (the recorder user's password in your realm)" -}}
-{{- end -}}
 {{- else if or (ne $v.oidc.frontendClientId "ochocast") (ne $v.oidc.backendClientId "nest-back") -}}
 {{- fail "oidc.mode=bundled imports the clients ochocast and nest-back: keep oidc.frontendClientId and oidc.backendClientId at their defaults" -}}
 {{- end -}}
 {{- if and $v.recorder.enabled (eq $v.sfu.mode "none") -}}
 {{- fail "recorder.enabled needs live streaming: set sfu.mode to external, scaleway or kubernetes" -}}
+{{- end -}}
+{{- if and $v.backend.recordingUrl (eq $v.sfu.mode "none") -}}
+{{- fail "backend.recordingUrl needs live streaming: set sfu.mode to external, scaleway or kubernetes" -}}
+{{- end -}}
+{{- if include "ochocast.recording.enabled" . -}}
+{{- if and (eq $v.sfu.mode "external") (not $v.sfu.webhookSecret.existingSecret) -}}
+{{- fail "recording with sfu.mode=external needs sfu.webhookSecret.existingSecret: a Secret with the SFU_WEBHOOK_SECRET of your workers under \"secret\"" -}}
+{{- end -}}
+{{- if and (not $v.recorder.enabled) (not $v.recorder.sharedSecret.existingSecret) -}}
+{{- fail "backend.recordingUrl needs recorder.sharedSecret.existingSecret: a Secret with the RECORDING_SHARED_SECRET of your recorder under \"secret\"" -}}
+{{- end -}}
+{{- if and (eq $v.sfu.mode "scaleway") (not $v.ingress.tls.enabled) -}}
+{{- fail "recording with sfu.mode=scaleway needs ingress.tls.enabled: worker VMs send the recording and webhook secrets to the backend over the Internet" -}}
+{{- end -}}
+{{- if lt (int (trimSuffix "Gi" $v.backend.recordingUploadSizeLimit)) 8 -}}
+{{- fail "backend.recordingUploadSizeLimit must be at least 8Gi: one recording segment can reach 8 GB, and a pod past its limit is evicted" -}}
+{{- end -}}
 {{- end -}}
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
 {{- fail "sfu.mode=external needs sfu.external.url" -}}

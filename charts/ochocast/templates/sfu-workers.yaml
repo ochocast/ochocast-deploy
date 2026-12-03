@@ -75,6 +75,13 @@ spec:
             - name: DRAIN_TIMEOUT
               value: {{ printf "%ds" (int $k.drainTimeoutSeconds) | quote }}
             {{- include "ochocast.sfuControl.env" . | nindent 12 }}
+            {{- if include "ochocast.recording.enabled" . }}
+            # Tells the backend when a live starts and stops, so armed tracks are recorded.
+            - name: BACKEND_URL
+              value: {{ include "ochocast.workerBackendUrl" . | quote }}
+            {{- include "ochocast.sfuWebhook.env" . | nindent 12 }}
+            {{- include "ochocast.trustedCA.env" . | nindent 12 }}
+            {{- end }}
             {{- with $k.stunServers }}
             - name: STUN_SERVERS
               value: {{ . | quote }}
@@ -94,9 +101,15 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if include "ochocast.recording.enabled" . }}
+            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if include "ochocast.recording.enabled" . }}
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+        {{- end }}
       {{- include "ochocast.spread" (dict "root" . "component" "sfu-worker") | nindent 6 }}
       {{- include "ochocast.scheduling" . | nindent 6 }}
 ---

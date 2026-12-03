@@ -59,10 +59,12 @@ you leave their `existingSecret` empty; set them yourself under Argo CD or `helm
 | `<release>-postgresql` (bundled PostgreSQL, generated) | `password`, `postgresPassword`, `keycloakPassword` | application user, `postgres` superuser (backups), Keycloak's user (`postgresql.bundled.existingSecret`) |
 | `ochocast-s3` | `accessKey`, `secretKey` | S3 key pair (also writes the database dumps) |
 | `ochocast-oidc` (generated with the bundled Keycloak) | `clientSecret` | secret of the backend Keycloak client (`oidc.existingSecret`) |
-| `ochocast-keycloak` (bundled Keycloak, generated) | `adminPassword`, `recorderPassword` | users `admin` and `recorder` (`oidc.bundled.existingSecret`) |
+| `ochocast-keycloak` (bundled Keycloak, generated) | `adminPassword` | user `admin` (`oidc.bundled.existingSecret`) |
 | `ochocast-keycloak-db` (Keycloak in an external database) | `password` | Keycloak's database user (`oidc.bundled.database.existingSecret`) |
 | `ochocast-smtp` (optional) | `user`, `password` | SMTP login for Keycloak's e-mails (`oidc.bundled.smtp.existingSecret`) |
 | `sfu-control-token` (generated unless `sfu.mode=external`) | `token` | `SFU_CONTROL_TOKEN`, shared by the control plane, its workers, the backend and the recorder (`sfu.controlToken.existingSecret`) |
+| `recording-shared-secret` (recording on; generated unless you run the recorder yourself) | `secret` | `RECORDING_SHARED_SECRET`, shared by the backend and the recorder, copied to each worker VM with `sfu.mode=scaleway` (`recorder.sharedSecret.existingSecret`) |
+| `sfu-webhook-secret` (recording on; generated unless `sfu.mode=external`) | `secret` | `SFU_WEBHOOK_SECRET`, shared by the backend and the SFU workers, copied to each worker VM with `sfu.mode=scaleway` (`sfu.webhookSecret.existingSecret`) |
 | redis URL (`redis.mode=external` only) | `url` | `redis://[:password@]host:6379` (`redis.external.existingSecret`) |
 | `sfu-controlplane` (`sfu.mode=scaleway` only) | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID`, `TURN_SERVER`, `TURN_USERNAME`, `TURN_PASSWORD`, optional `SFU_REGISTRY_USERNAME`, `SFU_REGISTRY_PASSWORD` | all but the registry pair are outputs of `infra/scaleway/sfu-support`: a key limited to Instances in the SFU project |
 
@@ -111,9 +113,24 @@ Change the value in the Secret (or its sealed version), then restart what reads 
 | Secret | Restart |
 |---|---|
 | SFU control token | `kubectl rollout restart deploy/<release>-sfu-controlplane deploy/<release>-backend deploy/<release>-recorder statefulset/<release>-sfu-worker` (workers drain first; with `sfu.mode=scaleway`, new worker VMs get the new token, running ones keep the old one until they are replaced) |
-| S3 key | backend, recorder (the next backup job reads it by itself) |
-| Keycloak client secret | change it in the admin console first (client `nest-back` > Credentials), then the Secret, then restart backend and recorder |
+| Recording secret | `kubectl rollout restart deploy/<release>-backend deploy/<release>-recorder`, between lives: a recording in progress cannot upload with the old value. With `sfu.mode=scaleway`, also `deploy/<release>-sfu-controlplane`; running worker VMs keep the old value until they are replaced |
+| SFU webhook secret | `kubectl rollout restart deploy/<release>-backend statefulset/<release>-sfu-worker` (workers drain first; with `sfu.mode=scaleway`, `deploy/<release>-sfu-controlplane`, and running worker VMs keep the old value) |
+| S3 key | backend (the next backup job reads it by itself) |
+| Keycloak client secret | change it in the admin console first (client `nest-back` > Credentials), then the Secret, then restart the backend |
 | Database passwords | `ALTER ROLE ... PASSWORD` first, then the Secret, then restart backend (application user) or Keycloak (its user) |
+
+## Disk for recordings
+
+The recorder writes each live to `recorder.persistence` (20 GiB by default; about 2 GB per hour of
+live at 4.5 Mbit/s), and keeps a file until the backend accepts it. Files whose upload failed are
+deleted after 24 hours.
+
+Each backend pod receives a segment on a scratch disk, then streams it to S3 and deletes it. It is an
+`emptyDir` on the node, limited by `backend.recordingUploadSizeLimit` (20 GiB), because the root
+filesystem is read-only and `/tmp` is not the place for 8 GB. A segment can reach 8 GB, and Kubernetes
+evicts a pod past its limit: raise it if many long lives end at the same time, and check that the
+nodes have that much free disk. To have the scheduler count it, add an `ephemeral-storage` request to
+`backend.resources`.
 
 ## Backups
 

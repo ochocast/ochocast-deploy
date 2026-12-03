@@ -10,6 +10,10 @@ run "one_signaling_rule_per_node" {
     condition     = length([for r in scaleway_instance_security_group.sfu_worker.inbound_rule : r if r.port == 8090]) == 2
     error_message = "every node address needs its own signaling rule"
   }
+  assert {
+    condition     = length([for r in scaleway_instance_security_group.sfu_worker.inbound_rule : r if r.port == 8083 && r.ip_range != "0.0.0.0/0"]) == 2
+    error_message = "the recorder on a worker must be reachable from every node address, and only from them"
+  }
 }
 
 run "refuses_world_open_signaling" {

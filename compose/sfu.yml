@@ -13,6 +13,8 @@ services:
     environment:
       CONTROL_PLANE_PORT: "8090"
       CONTROL_PLANE_STATE_FILE: /data/rooms.json
+      # The backend asks through the internal name: WHIP URLs for OBS use the public SFU origin instead.
+      SFU_CONTROL_PLANE_URL: ${OCHOCAST_SCHEME}://sfu.${OCHOCAST_HOST}
       # Required on worker registration, room creation and recorder discovery (internal API).
       SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
     volumes:
@@ -38,28 +40,30 @@ services:
       ICE_UDP_PORT_MIN: ${SFU_UDP_PORT_MIN:-50000}
       ICE_UDP_PORT_MAX: ${SFU_UDP_PORT_MAX:-50100}
       STUN_SERVERS: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+      # Tells the backend when a live starts and stops, so armed tracks are recorded.
+      BACKEND_URL: ${SFU_BACKEND_URL:-http://backend:8080}
+      SFU_WEBHOOK_SECRET: ${SFU_WEBHOOK_SECRET}
     stop_grace_period: 2h
     ports:
       - "${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}:${SFU_UDP_PORT_MIN:-50000}-${SFU_UDP_PORT_MAX:-50100}/udp"
     depends_on:
       - sfu-controlplane
 
-  # Records a live to MP4 when a track's "record" switch is on, then publishes it as a video.
+  # Records the lives of armed tracks to MP4 and uploads them to the backend as segments for the organizer.
   recorder:
     build: ${OCHOCAST_SRC}/liveRecoder
     image: ochocast-live-recorder:local
     restart: unless-stopped
     environment:
       BACKEND_PUBLIC_URL: http://backend:8080
-      # Asked inside the network; the token still carries the public issuer the backend expects.
-      KEYCLOAK_TOKEN_URL: http://keycloak:8080/auth/realms/ochocast/protocol/openid-connect/token
-      KEYCLOAK_CLIENT_ID: nest-back
-      KEYCLOAK_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
-      RECORDING_USER_USERNAME: recorder
-      RECORDING_USER_PASSWORD: ${KC_RECORDER_PASSWORD}
+      RECORDING_SHARED_SECRET: ${RECORDING_SHARED_SECRET}
+      # It writes to the temporary directory: keep recordings on the volume.
+      TMPDIR: /var/recordings
       # Asked which worker carries a live, with the control token.
       CONTROL_PLANE_URL: http://sfu-controlplane:8090
       SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
+    # On stop it finishes its uploads first (up to 600 s, RECORDER_SHUTDOWN_GRACE_SECONDS).
+    stop_grace_period: 630s
     volumes:
       - recordings:/var/recordings
 
@@ -72,6 +76,8 @@ services:
       CONTROL_PLANE_URL: http://sfu-controlplane:8090
       RECORDING_VM_URL: http://recorder:8080
       SFU_CONTROL_TOKEN: ${SFU_CONTROL_TOKEN}
+      RECORDING_SHARED_SECRET: ${RECORDING_SHARED_SECRET}
+      SFU_WEBHOOK_SECRET: ${SFU_WEBHOOK_SECRET}
 
   caddy:
     volumes:

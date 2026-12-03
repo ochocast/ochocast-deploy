@@ -54,6 +54,40 @@ spec:
             pathType: Prefix
             backend:
               service: { name: {{ $fullname }}-frontend, port: { name: http } }
+{{- if and (eq .Values.sfu.mode "scaleway") .Values.recorder.enabled }}
+---
+# Worker VMs upload each recorded segment (up to 8 GB) through the ingress. Only this route takes
+# bodies that large. These annotations are for ingress-nginx; Traefik has no body limit, and
+# infra/scaleway/platform already removes its read timeout. No cert-manager annotation: the main
+# Ingress requests the certificate of this host.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}-recording-segments
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+  annotations:
+    {{- $big := dict "nginx.ingress.kubernetes.io/proxy-body-size" "8200m" "nginx.ingress.kubernetes.io/proxy-request-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" "1800" "nginx.ingress.kubernetes.io/proxy-send-timeout" "1800" }}
+    {{- toYaml (mergeOverwrite (deepCopy .Values.ingress.annotations) $big) | nindent 4 }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.host | quote }}]
+      secretName: {{ default (printf "%s-tls" $fullname) $tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.host | quote }}
+      http:
+        paths:
+          - path: /api/recordings/segments
+            pathType: Exact
+            backend:
+              service: { name: {{ $fullname }}-backend, port: { name: http } }
+{{- end }}
 {{- if has .Values.sfu.mode (list "scaleway" "kubernetes") }}
 ---
 apiVersion: networking.k8s.io/v1

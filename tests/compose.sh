@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../compose"
 tmp=$(mktemp -d)
 cp env.example "$tmp/env"
 sed -i.bak "s|^OCHOCAST_SRC=.*|OCHOCAST_SRC=${OCHOCAST_SRC:-../../ochocast}|" "$tmp/env"
-for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET KC_RECORDER_PASSWORD S3_SECRET_KEY SFU_CONTROL_TOKEN; do
+for k in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BACKEND_CLIENT_SECRET S3_SECRET_KEY SFU_CONTROL_TOKEN RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET; do
   sed -i.bak "s|^$k=\$|$k=$(openssl rand -hex 24)|" "$tmp/env"
 done
 dc() { docker compose -p ochocast-test --env-file "$tmp/env" "$@"; }
@@ -21,8 +21,8 @@ host=ochocast.localhost base=http://$host
 
 echo "[start]"
 dc up -d --build >"$tmp/up.log" 2>&1 && ok "docker compose up --build" || { bad "compose up"; tail -15 "$tmp/up.log"; exit 1; }
-for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | grep -q "successfully started" && break; sleep 5; done
-dc logs backend 2>&1 | grep -q "successfully started" && ok "backend started" || { bad "backend never started"; dc logs --tail 30 backend; exit 1; }
+for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | contains "successfully started" && break; sleep 5; done
+dc logs backend 2>&1 | contains "successfully started" && ok "backend started" || { bad "backend never started"; dc logs --tail 30 backend; exit 1; }
 [ "$(dc ps -a --status exited --format '{{.Service}}:{{.ExitCode}}' | grep -c ':[1-9]')" = 0 ] \
   && ok "init jobs (db-bootstrap, s3-init) exited 0" || bad "an init job failed"
 
@@ -50,15 +50,14 @@ echo "[backend]"
   && ok "API refuses anonymous calls" || bad "anonymous call not refused"
 [ "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $base/api/users/login)" = 200 ] \
   && ok "API accepts the Keycloak token" || bad "token rejected by the backend"
-# The recorder signs in with the password grant on the backend client (realm user "recorder").
+# Nobody signs in with a password outside the login page: the recorder uses a shared secret now.
 env_() { sed -n "s/^$1=//p" "$tmp/env"; }
-curl_ -o "$tmp/rec" -w '%{http_code}' $base/auth/realms/ochocast/protocol/openid-connect/token -d grant_type=password \
-  -d client_id=nest-back --data-urlencode "client_secret=$(env_ KC_BACKEND_CLIENT_SECRET)" -d username=recorder \
-  --data-urlencode "password=$(env_ KC_RECORDER_PASSWORD)" | grep -q 200 && grep -q access_token "$tmp/rec" \
-  && ok "recorder account gets a token" || bad "recorder account refused: $(cat "$tmp/rec")"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/auth/realms/ochocast/protocol/openid-connect/token -d grant_type=password \
-  -d client_id=nest-back -d client_secret=wrong -d username=recorder -d password=wrong)" = 401 ] \
+  -d client_id=nest-back -d client_secret=wrong -d username=admin -d password=wrong)" = 401 ] \
   && ok "password grant refused without the client secret" || bad "password grant open without the client secret"
+[ "$(curl_ -o /dev/null -w '%{http_code}' $base/auth/realms/ochocast/protocol/openid-connect/token -d grant_type=password \
+  -d client_id=nest-back --data-urlencode "client_secret=$(env_ KC_BACKEND_CLIENT_SECRET)" -d username=admin -d password=wrong)" = 400 ] \
+  && ok "password grant off on the backend client" || bad "password grant open on the backend client"
 n=$(dc exec -T postgres psql -U ochocast -d ochocast -Atc 'select count(*) from user_entity' 2>/dev/null | tr -d '[:space:]')
 [ "$n" -ge 1 ] 2>/dev/null && ok "user row created in the app database" || bad "no user row ($n)"
 
