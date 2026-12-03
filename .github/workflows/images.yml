@@ -8,6 +8,7 @@ name: images
 # "trivy-<name>" artifact; a code scanning upload failure is reported as a warning.
 # Builds initially use run-specific candidate tags, which require a registry retention policy.
 # Only a main-branch run signs or promotes; manual runs on other branches scan candidates only.
+# On main, the last job fails while a package is private.
 # Verify an image:
 #   cosign verify ghcr.io/<repository>/<name>:<commit> \
 #     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@refs/heads/main$' \
@@ -166,3 +167,14 @@ jobs:
       - name: Warn if code scanning reports were not uploaded
         if: ${{ !cancelled() && (steps.sarif_amd64.outcome == 'failure' || steps.sarif_arm64.outcome == 'failure') }}
         run: echo '::warning::Code scanning upload failed; inspect the upload logs and retained SARIF artifact.'
+
+  # The chart pulls these images without credentials: fail while a package is still private.
+  # Only on main: other branches do not publish the commit tag it checks.
+  public:
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Anyone can pull the five images (docs/operations.md, "Images")
+        run: tests/images.sh "ghcr.io/${{ github.repository }}"
