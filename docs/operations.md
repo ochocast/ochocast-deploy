@@ -88,7 +88,15 @@ Sealed Secrets only decrypt in the cluster whose key sealed them: back that key 
   under a PostgreSQL advisory lock: with several replicas, one migrates and the others wait.
 - Upgrade with `helm upgrade --reset-then-reuse-values` ([upgrading](upgrading.md)).
 - Existing databases (for example the original Ochocast production) are untouched by the bootstrap:
-  it only acts when no migration has ever been recorded.
+  it only builds a schema when the database has no table at all. With any recorded migration it does
+  nothing.
+- A database holding tables but **no recorded migration is refused**: the backend does not start and
+  `db-migrate` logs `db-bootstrap: refusing to initialise this database`. Building the schema over
+  existing tables could destroy data. Restore the `migrations` table from a backup, or use an empty
+  database. Any error while checking stops the same way, and the next start tries again.
+- A first start killed halfway leaves the table `ochocast_bootstrap`: the next start finishes the
+  schema and removes it. If any other table holds rows by then (a restore, for example), or cannot be
+  read, it is refused the same way.
 
 ## Moving existing data
 
@@ -142,6 +150,16 @@ nodes have that much free disk. To have the scheduler count it, add an `ephemera
 | Keycloak | bundled: inside the PostgreSQL backup (its own database); otherwise its database, or a realm export |
 | Sealed Secrets key, Terraform state | encrypted, outside Git |
 
+A dump that fails or comes out empty publishes nothing and keeps the older backups. In the chart the
+Job fails before its upload and clean-up start (alert `OchocastBackupFailed`). Compose logs
+`backup FAILED`, removes old dumps only after a successful one, and tries again a day later.
+
+Both write the dump and its compressed copy in a private folder of the backup volume first, so allow
+space for both at once. If you override `podSecurityContext.fsGroup` in the chart, keep a group shared
+by the dump and upload containers: the finished file is only readable by its owner and that group.
+A dump killed outright (SIGKILL, out of memory, or `docker compose stop` during a dump) leaves that
+private folder, `.dump.*`, with a plain-text dump in it: the next dump removes it first.
+
 Take one now (before an upgrade, for example):
 
 ```bash
@@ -163,6 +181,8 @@ kubectl -n ochocast scale deploy/ochocast-backend deploy/ochocast-keycloak --rep
 
 `tests/k3d.sh` restores the night's dump on an empty server and counts the videos and Keycloak
 users, on every CI run. Do the same on your own instance once, then after each major upgrade.
+`tests/backup.sh` injects dump, compression and publishing failures into the rendered chart and
+Compose commands, with synthetic data.
 
 ## Monitoring
 
