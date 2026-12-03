@@ -93,7 +93,8 @@ Sealed Secrets only decrypt in the cluster whose key sealed them: back that key 
   existing tables could destroy data. Restore the `migrations` table from a backup, or use an empty
   database. Any error while checking stops the same way, and the next start tries again.
 - A first start killed halfway leaves the table `ochocast_bootstrap`: the next start finishes the
-  schema and removes it.
+  schema and removes it. If any other table holds rows by then (a restore, for example), or cannot be
+  read, it is refused the same way.
 
 ## Moving existing data
 
@@ -139,6 +140,8 @@ Job fails before its upload and clean-up start (alert `OchocastBackupFailed`). C
 Both write the dump and its compressed copy in a private folder of the backup volume first, so allow
 space for both at once. If you override `podSecurityContext.fsGroup` in the chart, keep a group shared
 by the dump and upload containers: the finished file is only readable by its owner and that group.
+A dump killed outright (SIGKILL, out of memory, or `docker compose stop` during a dump) leaves that
+private folder, `.dump.*`, with a plain-text dump in it: the next dump removes it first.
 
 Take one now (before an upgrade, for example):
 

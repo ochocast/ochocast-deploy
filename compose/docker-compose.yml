@@ -111,6 +111,8 @@ services:
         trap '[ -z "$$work" ] || rm -rf "$$work"' EXIT
         trap 'exit 1' HUP INT TERM
         while true; do
+          # Left by a dump killed before its trap ran: plain text that retention would never remove.
+          rm -rf /backups/.dump.*
           f=/backups/ochocast-$$(date -u +%Y%m%dT%H%M%SZ).sql.gz
           # Check each stage separately: POSIX sh cannot detect a failed pipeline producer.
           if work=$$(mktemp -d /backups/.dump.XXXXXX) &&

@@ -91,8 +91,10 @@ echo "upload-$1" >> /state/events
 case "$1" in
   copy)
     # Read as the rendered upload UID; do not silently accept an unreadable archive.
-    for f in /backup/*; do
-      [ -f "$f" ] && /bin/gzip -t "$f" || exit 93
+    # Like rclone, walk the whole source: an unreadable folder fails the copy.
+    files=$(/usr/bin/find /backup -type f) || exit 93
+    for f in $files; do
+      /bin/gzip -t "$f" || exit 93
     done ;;
 esac
 SH
@@ -132,6 +134,14 @@ prior=$dir/ochocast-20000101T000000Z.sql.gz
 printf '%s\n' '-- prior good backup' | /bin/gzip > "$prior"
 touch -t 200001010000 "$prior"
 chmod 644 "$prior"
+if [ "$SCENARIO" = stale ]; then
+  # What a dump killed by SIGKILL or the OOM killer leaves: its traps never ran.
+  mkdir "$dir/.dump.killed"
+  printf '%s\n' '-- abandoned synthetic SQL' > "$dir/.dump.killed/dump.sql"
+  chmod 600 "$dir/.dump.killed/dump.sql"
+  chmod 700 "$dir/.dump.killed"
+  [ "$target" != chart ] || chown -R "70:$BACKUP_GROUP" "$dir/.dump.killed"
+fi
 if [ "$target" = chart ]; then
   if timeout 20 su-exec 70:70 sh /test/chart-dump.sh > /state/log 2>&1; then
     dump_status=0
@@ -154,7 +164,7 @@ new_count=$(/usr/bin/find "$dir" -type f -name 'ochocast-*.sql.gz' ! -name 'ocho
 scratch_count=$(/usr/bin/find "$dir" -mindepth 1 ! -name 'ochocast-*.sql.gz' | wc -l)
 check 'no plaintext or partial files remain' test "$scratch_count" -eq 0
 case "$SCENARIO" in
-  success|retry)
+  success|retry|stale)
     check 'exactly one archive published' test "$new_count" -eq 1
     for f in "$dir"/ochocast-*.sql.gz; do
       [ "$f" = "$prior" ] && continue
@@ -192,7 +202,7 @@ case "$SCENARIO" in
   compression-failure|publish-failure)
     check 'intended failure was injected' grep -q "^injected-$SCENARIO$" /state/events ;;
 esac
-if [ "$target" = chart ] || { [ "$SCENARIO" != success ] && [ "$SCENARIO" != retry ]; }; then
+if [ "$target" = chart ] || { [ "$SCENARIO" != success ] && [ "$SCENARIO" != retry ] && [ "$SCENARIO" != stale ]; }; then
   check 'prior good backup survives unchanged' sh -c \
     '[ "$(/bin/gzip -dc "$1")" = "-- prior good backup" ]' sh "$prior"
 fi
@@ -213,7 +223,7 @@ printf '%s/%s: status=%s new_archives=%s scratch=%s failures=%s\n' \
 SH
 fails=0
 for target in chart compose; do
-  for scenario in dump-failure compression-failure empty publish-failure success retry; do
+  for scenario in dump-failure compression-failure empty publish-failure success stale retry; do
     [ "$target/$scenario" != chart/retry ] || continue
     if ! docker run --rm --pull=never --network none --read-only \
       --tmpfs /backup --tmpfs /backups --tmpfs /state \

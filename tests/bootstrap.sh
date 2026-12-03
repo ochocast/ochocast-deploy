@@ -114,6 +114,21 @@ bootstrap interrupted
 [ "$status" = 0 ] && [ "$(recorded interrupted)" = "$n" ] && [ "$(admin interrupted "select to_regclass('ochocast_bootstrap') is null")" = t ] \
   && ok "the next start finishes the job" || bad "interrupted first start not resumed (status $status): $(tail -3 <<<"$out")"
 
+# A marker proves that a first start began, not that nothing was restored into the database since.
+marker='CREATE TABLE ochocast_bootstrap (started_at timestamptz); ALTER TABLE ochocast_bootstrap OWNER TO ochocast'
+new_db restored base
+admin restored "DELETE FROM migrations; $marker; CREATE TABLE restored_data AS SELECT 1 AS id; ALTER TABLE restored_data OWNER TO ochocast" >/dev/null
+bootstrap restored
+[ "$status" != 0 ] && grep -q 'refusing' <<<"$out" && ok "refused: marker, but a table holds data" \
+  || bad "not refused with a marker and data (status $status): $(tail -2 <<<"$out")"
+untouched restored 0 && ok "...tables and history unchanged" || bad "database changed despite holding data"
+
+new_db unreadable base
+admin unreadable "DELETE FROM migrations; $marker; CREATE TABLE owned_by_someone_else AS SELECT 1 AS id" >/dev/null
+bootstrap unreadable
+[ "$status" != 0 ] && untouched unreadable 0 && ok "stopped: marker, and a table this user cannot read" \
+  || bad "went on past an unreadable table (status $status): $(tail -2 <<<"$out")"
+
 new_db finished base
 admin finished 'CREATE TABLE ochocast_bootstrap (started_at timestamptz); ALTER TABLE ochocast_bootstrap OWNER TO ochocast' >/dev/null
 bootstrap finished

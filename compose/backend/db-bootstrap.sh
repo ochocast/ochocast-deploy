@@ -6,7 +6,8 @@
 # "migration:run" applies new migrations as usual.
 #
 # schema:sync can drop columns and --fake skips migrations, so they only run on a database shown
-# to be empty. Anything else stops here: an error, or tables without a recorded migration.
+# to be empty, or to hold only the empty tables of an interrupted first start. Anything else stops
+# here: an error, or tables without a recorded migration.
 set -eu
 cd /usr/src/app
 cfg=dist/config/typeorm.config.js
@@ -47,6 +48,18 @@ const step = process.env.BOOTSTRAP_STEP;
       if (tables.includes(marker)) await client.query(`DROP TABLE ${marker}`);
       console.log('initialised');
     } else if (tables.includes(marker)) {
+      // An interrupted first start leaves empty tables. Rows mean something was restored since;
+      // a table this user cannot read is an error, and stops here too.
+      for (const name of others) {
+        const found = await client.query(`SELECT 1 FROM ${client.escapeIdentifier(name)} LIMIT 1`);
+        if (found.rowCount > 0) {
+          throw new Error(
+            `refusing to finish an interrupted first start: table "${name}" holds data but no ` +
+              'migration is recorded, and schema:sync could destroy it. Restore the "migrations" ' +
+              'table, or use an empty database (docs/operations.md, "First start and upgrades").',
+          );
+        }
+      }
       console.log('interrupted');
     } else if (others.length === 0) {
       console.log('empty');
