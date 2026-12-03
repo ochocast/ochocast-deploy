@@ -171,7 +171,6 @@ services:
       # Substituted into keycloak/ochocast-realm.json on the first import.
       OCHOCAST_PUBLIC_URL: ${OCHOCAST_SCHEME}://${OCHOCAST_HOST}
       KC_BACKEND_CLIENT_SECRET: ${KC_BACKEND_CLIENT_SECRET}
-      KC_RECORDER_PASSWORD: ${KC_RECORDER_PASSWORD}
       KEYCLOAK_SSL_REQUIRED: ${KEYCLOAK_SSL_REQUIRED:-external}
       # Read on the first import only; afterwards change them in the admin console.
       KEYCLOAK_REGISTRATION_ALLOWED: ${KEYCLOAK_REGISTRATION_ALLOWED:-true}

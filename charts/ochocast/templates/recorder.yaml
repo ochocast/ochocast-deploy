@@ -1,4 +1,4 @@
-{{- if .Values.recorder.enabled -}}
+{{- if include "ochocast.recorder.inRelease" . -}}
 {{- $name := printf "%s-recorder" (include "ochocast.fullname" .) -}}
 {{- $r := .Values.recorder -}}
 {{- if $r.persistence.enabled }}
@@ -40,6 +40,8 @@ spec:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "recorder") | nindent 8 }}
     spec:
       {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) | nindent 6 }}
+      # On SIGTERM it finishes its uploads before stopping (RECORDER_SHUTDOWN_GRACE_SECONDS).
+      terminationGracePeriodSeconds: {{ add $r.shutdownGraceSeconds 30 }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -51,27 +53,17 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           env:
-            # Publishes finished recordings to <backend>/api/recordings/publish.
+            # Uploads each finished segment to <backend>/api/recordings/segments, with the shared secret.
             - name: BACKEND_PUBLIC_URL
               value: {{ printf "http://%s-backend" (include "ochocast.fullname" .) | quote }}
-            - name: KEYCLOAK_TOKEN_URL
-              {{- if eq .Values.oidc.mode "bundled" }}
-              # Asked inside the cluster; the token still carries the public issuer the backend expects.
-              value: {{ printf "http://%s-keycloak:8080/auth/realms/ochocast/protocol/openid-connect/token" (include "ochocast.fullname" .) | quote }}
-              {{- else }}
-              value: {{ printf "%s/protocol/openid-connect/token" (include "ochocast.oidcIssuer" .) | quote }}
-              {{- end }}
-            - { name: KEYCLOAK_CLIENT_ID, value: {{ .Values.oidc.backendClientId | quote }} }
-            - name: KEYCLOAK_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef: { name: {{ include "ochocast.oidc.secretName" . }}, key: clientSecret }
-            - { name: RECORDING_USER_USERNAME, value: recorder }
-            - name: RECORDING_USER_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ ternary (include "ochocast.keycloak.secretName" .) $r.existingSecret (eq .Values.oidc.mode "bundled") }}
-                  key: recorderPassword
-            # It asks the control plane which worker carries a live (with the control token).
+            {{- include "ochocast.recording.env" . | nindent 12 }}
+            - name: RECORDER_SHUTDOWN_GRACE_SECONDS
+              value: {{ $r.shutdownGraceSeconds | quote }}
+            # The recorder writes to the temporary directory: keep recordings on its volume.
+            - name: TMPDIR
+              value: /var/recordings
+            # No RECORDER_SFU_URL: this one recorder serves every worker. It asks the control plane which
+            # worker carries a live (with the control token).
             - name: CONTROL_PLANE_URL
               value: {{ include "ochocast.sfuInternalUrl" . | quote }}
             {{- include "ochocast.sfuControl.env" . | nindent 12 }}

@@ -109,6 +109,13 @@ spec:
         {{- range $urlPorts }}
         - { protocol: TCP, port: {{ . }} }
         {{- end }}
+        {{- if eq .Values.sfu.mode "scaleway" }}
+        # Worker VMs: the control plane's signalling, and the recorder the backend and control plane call.
+        - { protocol: TCP, port: 8090 }
+        {{- if .Values.recorder.enabled }}
+        - { protocol: TCP, port: {{ .Values.sfu.scaleway.recorderPort }} }
+        {{- end }}
+        {{- end }}
         {{- if and (eq .Values.oidc.mode "bundled") .Values.oidc.bundled.smtp.host }}
         - { protocol: TCP, port: {{ .Values.oidc.bundled.smtp.port }} }
         {{- end }}
@@ -140,7 +147,7 @@ spec:
           port: {{ $k.signallingPort }}
           endPort: {{ add $k.signallingPort $k.autoscaling.maxReplicas -1 }}
 {{- end }}
-{{- if .Values.recorder.enabled }}
+{{- if include "ochocast.recorder.inRelease" . }}
 ---
 # The recorder receives each live as a WebRTC viewer: UDP media from the SFU workers.
 apiVersion: networking.k8s.io/v1

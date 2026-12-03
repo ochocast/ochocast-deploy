@@ -116,7 +116,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- default (printf "%s-oidc" (include "ochocast.fullname" .)) .Values.oidc.existingSecret -}}
 {{- end -}}
 
-{{/* Secret with the bundled Keycloak's "adminPassword" and the recorder account's "recorderPassword". */}}
+{{/* Secret with the bundled Keycloak's "adminPassword". */}}
 {{- define "ochocast.keycloak.secretName" -}}
 {{- default (printf "%s-keycloak" (include "ochocast.fullname" .)) .Values.oidc.bundled.existingSecret -}}
 {{- end -}}
@@ -314,6 +314,55 @@ affinity:
 {{- printf "http://%s-sfu-controlplane:8090" (include "ochocast.fullname" .) -}}
 {{- else -}}
 {{- include "ochocast.sfuUrl" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Lives can be recorded: by a recorder of this chart or one you run elsewhere (backend.recordingUrl). */}}
+{{- define "ochocast.recording.enabled" -}}
+{{- if and (ne .Values.sfu.mode "none") (or .Values.recorder.enabled .Values.backend.recordingUrl) }}true{{ end -}}
+{{- end -}}
+
+{{/* One shared recorder pod in the release. With sfu.mode=scaleway each worker VM runs its own instead. */}}
+{{- define "ochocast.recorder.inRelease" -}}
+{{- if and .Values.recorder.enabled (ne .Values.sfu.mode "scaleway") }}true{{ end -}}
+{{- end -}}
+
+{{/* Secret with RECORDING_SHARED_SECRET ("secret"): the backend signs its calls to the recorder with
+     it, and the recorder presents it when it uploads a segment. */}}
+{{- define "ochocast.recording.secretName" -}}
+{{- default (printf "%s-recording" (include "ochocast.fullname" .)) .Values.recorder.sharedSecret.existingSecret -}}
+{{- end -}}
+
+{{- define "ochocast.recording.env" -}}
+- name: RECORDING_SHARED_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ochocast.recording.secretName" . }}
+      key: secret
+{{- end -}}
+
+{{/* Secret with SFU_WEBHOOK_SECRET ("secret"): SFU workers present it when they tell the backend a
+     live started or stopped. */}}
+{{- define "ochocast.sfuWebhook.secretName" -}}
+{{- default (printf "%s-sfu-webhook" (include "ochocast.fullname" .)) .Values.sfu.webhookSecret.existingSecret -}}
+{{- end -}}
+
+{{- define "ochocast.sfuWebhook.env" -}}
+- name: SFU_WEBHOOK_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ochocast.sfuWebhook.secretName" . }}
+      key: secret
+{{- end -}}
+
+{{/* The backend URL SFU workers call. Worker VMs are outside the cluster, and worker pods use the
+     node's network, which network policies see as node traffic and do not let reach the backend's
+     pods: both come in through the ingress, on the public URL. */}}
+{{- define "ochocast.workerBackendUrl" -}}
+{{- if and (eq .Values.sfu.mode "kubernetes") .Values.sfu.kubernetes.backendUrl -}}
+{{- trimSuffix "/" .Values.sfu.kubernetes.backendUrl -}}
+{{- else -}}
+{{- include "ochocast.publicUrl" . -}}
 {{- end -}}
 {{- end -}}
 

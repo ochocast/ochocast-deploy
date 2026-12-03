@@ -33,9 +33,9 @@ For more than one machine, high availability or autoscaled live streaming, use t
 ([`docs/production.md`](../docs/production.md)).
 
 Keycloak reads `keycloak/ochocast-realm.json` **only on its first start**. If you change the host
-afterwards, edit the `ochocast` client's redirect URI and web origin in the admin console. An
-install started before 2026-10-16 has no `recorder` user: create it in the admin console (password =
-`KC_RECORDER_PASSWORD`, which `./gen-secrets.sh` adds) and enable "Direct access grants" on `nest-back`.
+afterwards, edit the `ochocast` client's redirect URI and web origin in the admin console. The
+recorder no longer signs in: an older install can delete its `recorder` user in the admin console and
+turn off "Direct access grants" on `nest-back`, and `KC_RECORDER_PASSWORD` can leave `.env`.
 After updating this folder, run `./gen-secrets.sh` again: it adds the settings a newer version needs
 (for example `SFU_CONTROL_TOKEN`) and keeps the existing ones.
 
@@ -45,15 +45,17 @@ After updating this folder, run `./gen-secrets.sh` again: it adds the settings a
 docker compose -f docker-compose.yml -f sfu.yml up -d --build
 ```
 
-Adds the SFU control plane (`sfu.<host>`), one worker and the live recorder (a track's "record"
-switch saves the live as a video). Open the UDP range
+Adds the SFU control plane (`sfu.<host>`), one worker and the live recorder (an organizer arms a
+track, and each of its lives is saved as a segment). Open the UDP range
 `SFU_UDP_PORT_MIN`-`SFU_UDP_PORT_MAX` (default 50000-50100) and set `SFU_PUBLIC_IP` to the
 machine's public IPv4. Always pass both files to later `docker compose` commands.
 
 A Kubernetes install can use this file alone on a VM for its SFU: set the chart's
 `sfu.mode=external`, `sfu.external.url=https://sfu.<host>` and `sfu.controlToken.existingSecret`
 (a Secret holding this machine's `SFU_CONTROL_TOKEN` under `token`). The internal API is routed only
-for requests carrying that token.
+for requests carrying that token. To record there, also set `SFU_BACKEND_URL` in this machine's `.env`
+to the site's public URL, give the chart `sfu.webhookSecret.existingSecret` (this machine's
+`SFU_WEBHOOK_SECRET` under `secret`) and enable its recorder.
 
 A worker stopped by `docker compose stop` or an upgrade first waits for its lives to end (up to two
 hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
@@ -78,6 +80,6 @@ hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 | `sfu.yml` | live streaming add-on |
 | `Caddyfile`, `sfu/sfu.caddy` | routes: `/` frontend, `/api` and `/socket.io` backend, `/auth` Keycloak, `s3.` storage, `sfu.` control plane |
 | `env.example`, `gen-secrets.sh` | settings and random passwords |
-| `keycloak/ochocast-realm.json` | realm with the `ochocast` (browser) and `nest-back` (API) clients and the `recorder` user |
+| `keycloak/ochocast-realm.json` | realm with the `ochocast` (browser) and `nest-back` (API) clients |
 | `postgres/init-keycloak-db.sh` | creates Keycloak's database on first start |
 | `backend/db-bootstrap.sh` | builds the schema of an empty database (see `../docs/known-issues.md`) |

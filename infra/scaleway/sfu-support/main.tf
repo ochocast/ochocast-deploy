@@ -31,6 +31,7 @@ module "worker_security_group" {
   name                      = "${var.name}-${var.environment}-sfu-worker"
   tags                      = ["sfu-worker", "environment:${var.environment}"]
   controlplane_source_cidrs = var.controlplane_source_cidrs
+  recorder_port             = var.recorder_port
   enable_direct_udp_ingress = true
   direct_udp_min_port       = var.worker_udp_min_port
   direct_udp_max_port       = var.worker_udp_max_port

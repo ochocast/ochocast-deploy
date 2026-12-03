@@ -36,11 +36,14 @@ frontend: { replicas: 2 }
 backend: { replicas: 2 }         # or autoscaling.enabled
 redis: { mode: bundled }         # or external, for the chat between backend replicas
 
-recorder: { enabled: true }      # needs a StorageClass (its volume keeps lives being recorded)
+recorder:                        # needs a StorageClass (its volume keeps lives being recorded)
+  enabled: true
+  sharedSecret: { existingSecret: recording-shared-secret }
 
 sfu:
   mode: kubernetes               # or scaleway; see "Live streaming capacity"
   controlToken: { existingSecret: sfu-control-token }
+  webhookSecret: { existingSecret: sfu-webhook-secret }
   kubernetes:
     host: sfu.live.example.com
     autoscaling: { minReplicas: 2, maxReplicas: 6 }
@@ -103,7 +106,7 @@ event. The worker PodDisruptionBudget lets node drains take one worker at a time
 | Database | as your database service | the bundled PostgreSQL is one pod: use a managed or replicated service for production |
 | Video upload and playback | as your S3 service | browsers talk to S3 directly |
 | Lives on a lost worker | no | its lives stop and their streamers must publish again |
-| Recording of a live | no | the recorder is one pod; its volume keeps the file, a restart mid-live loses that recording |
+| Recording of a live | no | the shared recorder is one pod (with `sfu.mode=scaleway`, one per worker VM); its volume keeps the file, a restart mid-live ends that segment |
 | SFU control plane | briefly | one pod; its state is on a volume, new lives wait for it to restart |
 
 ## Not provided

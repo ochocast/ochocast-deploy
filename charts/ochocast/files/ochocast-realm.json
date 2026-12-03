@@ -41,19 +41,8 @@
       "clientAuthenticatorType": "client-secret",
       "secret": "${KC_BACKEND_CLIENT_SECRET}",
       "standardFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true
-    }
-  ],
-  "users": [
-    {
-      "username": "recorder",
-      "enabled": true,
-      "email": "recorder@ochocast.invalid",
-      "emailVerified": true,
-      "firstName": "Live",
-      "lastName": "Recorder",
-      "credentials": [{ "type": "password", "value": "${KC_RECORDER_PASSWORD}", "temporary": false }]
     }
   ]
 }

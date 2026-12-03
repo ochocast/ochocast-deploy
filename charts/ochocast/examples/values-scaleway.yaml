@@ -29,7 +29,7 @@ objectStorage:
 
 # Keycloak runs in the release (oidc.mode bundled, the default), and lives are recorded.
 recorder:
-  enabled: true                       # its volume uses the default StorageClass (scw-bssd, infra/scaleway/platform)
+  enabled: true                       # a recorder on each worker VM, next to its SFU
 
 sfu:
   mode: scaleway
