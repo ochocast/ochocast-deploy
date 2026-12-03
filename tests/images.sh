@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Checks that anyone can pull the chart's five default images, without credentials, for amd64 and
-# arm64: the packages must be public and published for the application commit in Chart.yaml.
+# Checks that anyone can pull the chart's seven default images, without credentials, for amd64 and
+# arm64: the packages must be public and published under the chart's default tag (appVersion, contract-<N>).
 # Usage: tests/images.sh [registry] [tag]   (needs curl, jq)
 #        Defaults: image.registry in values.yaml, and appVersion. IMAGES="a b" checks other names.
 set -uo pipefail
 cd "$(dirname "$0")/../charts/ochocast"
 registry=${1:-$(sed -n 's/^  registry: \(.*\)$/\1/p' values.yaml | head -1)}
 tag=${2:-$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' Chart.yaml)}
-images=${IMAGES:-ochocast-frontend ochocast-backend sfu-controlplane sfu live-recorder}
+images=${IMAGES:-ochocast-frontend ochocast-backend sfu-controlplane sfu live-recorder ffmpeg-worker transcript}
 host=${registry%%/*} repo=${registry#*/}
 fails=0
 ok()  { echo "  ok    $1"; }

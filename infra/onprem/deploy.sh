@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Deploys Ochocast on the k3s installed by install-k3s.sh, as your user (no root):
 #   infra/onprem/deploy.sh
-# Builds the five images from the application (../ochocast, at the chart's appVersion) into a local
-# registry, then installs cert-manager with a private CA, SeaweedFS as the S3 storage, and the chart
-# with live streaming (SFU workers scaled on CPU) and the recorder.
+# Builds the seven images from the application (../ochocast, its main branch on origin) into a local
+# registry, after checking it fits this template (contract/check.py), then installs cert-manager with a
+# private CA, SeaweedFS as the S3 storage, and the chart with live streaming (SFU workers scaled on
+# CPU), the recorder, transcoding and nightly subtitles.
 #
 # Settings (environment):
 #   PUBLIC_IP     address browsers and OBS use to reach this machine (the site name points to it). Default: the NetBird (wt0) or
@@ -12,6 +13,8 @@
 #                 the storage is s3.<DOMAIN> and the SFU sfu.<DOMAIN>.
 #   HTTPS_PORT    Traefik's HTTPS port set by install-k3s.sh. Default 8443.
 #   OCHOCAST_SRC  the application repository. Default: ../ochocast next to this repository.
+#   OCHOCAST_REF  the application branch, tag or commit to deploy, fetched from OCHOCAST_SRC's origin.
+#                 Default: main. Re-running deploys the newest commit of it.
 #   STATE_DIR     where the CA and the storage key are kept. Default ~/.local/share/ochocast-onprem.
 # Re-running it upgrades the release in place and keeps data, CA and passwords.
 set -euo pipefail
@@ -26,29 +29,36 @@ s3_image=$(sed -n 's/^ *image: \(chrislusf\/seaweedfs.*\)$/\1/p' compose/docker-
 mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
 step() { echo; echo "[$*]"; }
 
-for c in kubectl helm docker git openssl curl; do command -v $c >/dev/null || { echo "missing: $c" >&2; exit 1; }; done
+for c in kubectl helm docker git openssl curl python3; do command -v $c >/dev/null || { echo "missing: $c" >&2; exit 1; }; done
 kubectl get node >/dev/null || { echo "kubectl cannot reach the cluster: run sudo infra/onprem/install-k3s.sh first" >&2; exit 1; }
-echo "site $base, SFU media on $PUBLIC_IP, application $app"
+
+step "application"
+git -C "$OCHOCAST_SRC" fetch -q origin || echo "  cannot fetch origin: using the commits already there"
+commit=$(git -C "$OCHOCAST_SRC" rev-parse --verify -q "origin/$OCHOCAST_REF^{commit}" || git -C "$OCHOCAST_SRC" rev-parse --verify "$OCHOCAST_REF^{commit}")
+app=${commit:0:12}
+src=$STATE_DIR/src-$app
+if [ ! -d "$src" ]; then
+  mkdir -p "$src.tmp" && git -C "$OCHOCAST_SRC" archive "$commit" | tar -x -C "$src.tmp" && mv "$src.tmp" "$src"
+fi
+# Stops before building when the application needs something this template does not provide.
+python3 contract/check.py "$src" || { echo "application $app does not fit this template (docs/versions.md)" >&2; exit 1; }
+echo "$app" >"$STATE_DIR/app"
+echo "site $base, SFU media on $PUBLIC_IP, application $OCHOCAST_REF at $app"
 
 step "images"
 if ! docker inspect ochocast-registry >/dev/null 2>&1; then
   docker run -d --name ochocast-registry --restart unless-stopped -p 127.0.0.1:5000:5000 \
     -v ochocast-registry:/var/lib/registry $REGISTRY_IMAGE >/dev/null
 fi
-src=$STATE_DIR/src-$app
-if [ ! -d "$src" ]; then
-  git -C "$OCHOCAST_SRC" cat-file -e "$app^{commit}" 2>/dev/null || git -C "$OCHOCAST_SRC" fetch -q origin
-  mkdir -p "$src.tmp" && git -C "$OCHOCAST_SRC" archive "$app" | tar -x -C "$src.tmp" && mv "$src.tmp" "$src"
-fi
-# name context dockerfile, as .github/workflows/images.yml
-while read -r name ctx file; do
-  img=$registry/$name:$app
-  if curl -fs "http://localhost:5000/v2/ochocast/$name/manifests/$app" \
+# name context dockerfile [target], as .github/workflows/images.yml
+while read -r name ctx file target; do
+  img=$registry/$name:sha-$app
+  if curl -fs "http://localhost:5000/v2/ochocast/$name/manifests/sha-$app" \
     -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' >/dev/null; then
     echo "  $name: already built"; continue
   fi
   echo "  $name: building"
-  docker build -q -t "$img" -f "$src/$file" "$src/$ctx" >/dev/null
+  docker build -q -t "$img" ${target:+--target "$target"} -f "$src/$file" "$src/$ctx" >/dev/null
   docker push -q "$img" >/dev/null
 done <<'EOF'
 ochocast-frontend frontend frontend/Dockerfile
@@ -56,6 +66,8 @@ ochocast-backend backend backend/Dockerfile
 sfu-controlplane sfuServer sfuServer/Dockerfile.controlplane
 sfu sfuServer sfuServer/Dockerfile.sfu
 live-recorder liveRecoder liveRecoder/Dockerfile
+ffmpeg-worker ffmpegServer ffmpegServer/Dockerfile
+transcript ffmpegServer ffmpegServer/Dockerfile.transcript cpu
 EOF
 
 step "private CA"
@@ -183,6 +195,7 @@ helm upgrade --install $rel charts/ochocast -n $ns -f charts/ochocast/examples/v
   --set sfu.kubernetes.host="sfu.$DOMAIN" \
   --set ingress.publicPort="$HTTPS_PORT" \
   --set image.registry=$registry \
+  --set image.tag="sha-$app" \
   --wait --timeout 15m
 helm test $rel -n $ns >/dev/null && echo "  helm test passed"
 

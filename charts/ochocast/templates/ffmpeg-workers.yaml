@@ -1,0 +1,152 @@
+{{- if .Values.transcoding.enabled }}
+{{- $t := .Values.transcoding -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ochocast.fullname" . }}-queue-relay
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcoding
+data:
+  queue-relay.py: |
+    {{- .Files.Get "files/queue-relay.py" | nindent 4 }}
+{{- $workers := list (dict "mode" "transcode" "w" $t.worker "queue" "transcode") -}}
+{{- if include "ochocast.merge.enabled" . }}
+{{- $workers = append $workers (dict "mode" "merge" "w" $t.merge "queue" "merge") -}}
+{{- end }}
+{{- range $workers }}
+{{- $w := .w }}
+{{- $component := printf "ffmpeg-%s" .mode }}
+---
+# FFmpeg worker ({{ .mode }}): encodes one job at a time. The relay next to it pulls the job from
+# the queue and posts it to the worker, as a serverless trigger would (files/queue-relay.py).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ochocast.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "ochocast.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  replicas: {{ $w.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" $ "component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" $ "component" $component) | nindent 8 }}
+      annotations:
+        checksum/relay: {{ $.Files.Get "files/queue-relay.py" | sha256sum }}
+    spec:
+      {{- include "ochocast.podSecurity" (dict "root" $ "fsGroup" 1000) | nindent 6 }}
+      # The relay stops taking jobs on SIGTERM; a job cut short is retried by another worker.
+      terminationGracePeriodSeconds: 60
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "ochocast.image" (dict "root" $ "image" $t.worker.image) | quote }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" $ }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            # Production checks: HTTPS backend callbacks, 32-character job secrets.
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "8080"
+            - name: FFMPEG_WORKER_MODE
+              value: {{ .mode }}
+            - name: TRANSCODING_BACKEND_URL
+              value: {{ include "ochocast.transcoding.backendUrl" $ | quote }}
+            {{- include "ochocast.transcoding.secretsEnv" $ | nindent 12 }}
+            {{- include "ochocast.stock.env" $ | nindent 12 }}
+            - name: TRANSCODING_WORK_DIR
+              value: /work/transcoding
+            {{- if eq .mode "transcode" }}
+            - name: TRANSCODING_MAX_DURATION_SECONDS
+              value: {{ $t.worker.maxDurationSeconds | quote }}
+            {{- else }}
+            - name: TRANSCODING_MAX_SOURCE_BYTES
+              value: {{ $t.merge.maxSourceBytes | quote }}
+            {{- end }}
+            {{- include "ochocast.trustedCA.env" $ | nindent 12 }}
+            {{- with $w.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            # A job keeps the event loop busy for minutes: only the port.
+            tcpSocket: { port: http }
+            periodSeconds: 30
+          {{- include "ochocast.containerSecurity" (dict "root" $ "user" 1000 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            - { name: work, mountPath: /work/transcoding }
+            - { name: tmp, mountPath: /tmp }
+            {{- include "ochocast.trustedCA.mount" $ | nindent 12 }}
+        - name: relay
+          image: {{ $t.relay.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/relay/queue-relay.py"]
+          env:
+            - name: QUEUE_URL
+              value: {{ include "ochocast.queue.url" (dict "root" $ "queue" .queue) | quote }}
+            - name: QUEUE_REGION
+              value: {{ include "ochocast.queue.region" $ | quote }}
+            - name: QUEUE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.queue.secretName" $ }}
+                  key: accessKey
+            - name: QUEUE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.queue.secretName" $ }}
+                  key: secretKey
+            - name: WORKER_URL
+              value: http://127.0.0.1:8080/
+            {{- if include "ochocast.queue.bundled" $ }}
+            - name: QUEUE_CA_FILE
+              value: /etc/ochocast-internal-ca/ca.crt
+            {{- else if $.Values.trustedCA.configMap }}
+            - name: QUEUE_CA_FILE
+              value: /etc/ochocast-ca/ca.crt
+            {{- end }}
+          {{- include "ochocast.containerSecurity" (dict "root" $ "user" 65534 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $t.relay.resources | nindent 12 }}
+          volumeMounts:
+            - { name: relay, mountPath: /relay, readOnly: true }
+            {{- if include "ochocast.queue.bundled" $ }}
+            - { name: internal-ca, mountPath: /etc/ochocast-internal-ca, readOnly: true }
+            {{- else }}
+            {{- include "ochocast.trustedCA.mount" $ | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: {{ $w.workDirSizeLimit }}
+        - name: tmp
+          emptyDir: {}
+        - name: relay
+          configMap:
+            name: {{ include "ochocast.fullname" $ }}-queue-relay
+        {{- if include "ochocast.queue.bundled" $ }}
+        - name: internal-ca
+          secret:
+            secretName: {{ include "ochocast.internalTLS.secretName" $ }}
+            items:
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- include "ochocast.trustedCA.volume" $ | nindent 8 }}
+      {{- include "ochocast.spread" (dict "root" $ "component" $component) | nindent 6 }}
+      {{- include "ochocast.scheduling" $ | nindent 6 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,25 @@
+# Copy to .github/workflows/infra-contract.yml in ochocast/ochocast (docs/versions.md in
+# ochocast/ochocast-deploy). Each pull request is checked against the deployment template's
+# infrastructure contract: it cannot merge something deployments do not provide. No secret needed.
+# The template picks up each merge to main by itself (its image workflow runs every hour).
+name: infra-contract
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast-deploy
+          path: .ochocast-deploy
+      - run: python3 .ochocast-deploy/contract/check.py . | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash -o pipefail {0}

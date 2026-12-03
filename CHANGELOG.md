@@ -2,7 +2,10 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
-## Unreleased
+## 0.5.0
+
+Follows the application instead of pinning it, and runs every feature of the application on any
+cluster. `appVersion` is `contract-1`. Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
 Data safety
 - The empty-database bootstrap now reads the database itself. Before, any failure of its check (a
@@ -14,6 +17,28 @@ Data safety
   backups are kept, in the chart and in Compose. Before, a failed `pg_dumpall` could be uploaded as a
   success while older backups kept expiring. The backup job needs room for the dump and its compressed
   copy at once. What a killed dump leaves behind is removed before the next one.
+
+Versions
+- Infrastructure contract (`contract/ochocast.toml`, `contract/check.py`): every setting, image and
+  PostgreSQL extension of the application, and what provides it. The application is checked against
+  it on each of its pull requests (`contract/ochocast-app-workflow.yml`) and here in CI.
+- `.github/workflows/images.yml` builds each commit of the application's `main` as `sha-<commit>`,
+  runs the k3d test with it, and moves `contract-1` (the chart's default) to it. Seven images:
+  `ffmpeg-worker` and `transcript` are new.
+- CI, `infra/onprem/deploy.sh` and the GitOps staging environment follow the application's `main`;
+  `deploy.sh` stops when the application does not fit the contract.
+
+Features
+- Transcoding and recording merges (`transcoding.enabled`): FFmpeg workers fed by a queue, through
+  a relay sidecar. The queue is bundled (ElasticMQ) or yours (Scaleway Queues, AWS SQS).
+- Nightly subtitles (`transcription.enabled`): a Whisper worker scaled from 0 to 1 for the batch by
+  a controller limited to that Deployment, and a recovery CronJob.
+- Internal HTTPS for the queue and the transcription worker, with a generated CA
+  (`internalTLS.existingSecret` for your own); the pods that call them trust it, next to `trustedCA`.
+
+Fixes
+- Installs from an empty database have the content search tables (`db-search-schema.js`, chart and
+  Compose): the bootstrap marked `AddContentSearch` as applied without creating them.
 
 ## 0.4.0
 

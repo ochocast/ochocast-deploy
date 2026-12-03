@@ -12,15 +12,16 @@ for key in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD KC_BAC
   fi
 done
 chmod 600 .env
-# The images are built from OCHOCAST_SRC: it must be at the application commit this template is tested with.
-app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' ../charts/ochocast/Chart.yaml)
+# The images are built from OCHOCAST_SRC: it must fit this template (contract/check.py, docs/versions.md).
 src=${OCHOCAST_SRC:-$(sed -n 's/^OCHOCAST_SRC=//p' .env | tail -1)}
+src=${src:-../../ochocast}
 case "$src" in /*) ;; *) src="$PWD/$src" ;; esac
-if ! head=$(git -C "$src" rev-parse HEAD 2>/dev/null); then
-  echo "WARNING: no application checkout at $src (OCHOCAST_SRC). Clone it, then:"
-  echo "  git -C $src checkout $app"
-elif [ "$head" != "$app" ]; then
-  echo "WARNING: $src is at $(git -C "$src" rev-parse --short HEAD), not at the commit this template is tested with. Run:"
-  echo "  git -C $src fetch origin && git -C $src checkout $app"
+if [ ! -d "$src/backend" ]; then
+  echo "WARNING: no application checkout at $src (OCHOCAST_SRC). Clone https://github.com/ochocast/ochocast there."
+elif ! command -v python3 >/dev/null; then
+  echo "WARNING: python3 not found: cannot check $src fits this template (contract/check.py)."
+elif ! python3 ../contract/check.py "$src"; then
+  echo "WARNING: $src needs something this template does not give yet (above). Use an older commit of it,"
+  echo "  or a newer version of this template: docs/versions.md."
 fi
 echo ".env ready. Keycloak admin: user 'admin', password = KEYCLOAK_ADMIN_PASSWORD in .env"

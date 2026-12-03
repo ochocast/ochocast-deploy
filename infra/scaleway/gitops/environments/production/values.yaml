@@ -3,10 +3,11 @@
 # Argo CD renders with "helm template": every Secret the chart would generate is given here instead.
 host: live.example.org
 
-# Images: the public ones this repository publishes (chart defaults). The tag is the commit checked on staging
-# (README: "Deploying a new version").
+# Images: the public ones this repository publishes (chart defaults). Pin the "sha-<commit>" build
+# checked on staging (infra/scaleway/README.md, "Deploying a new version"); empty follows
+# "contract-<N>" like staging, which a restart can move to an untested-in-staging build.
 image:
-  tag: "1c9aeeca9eb708d202b1f1e14269904f1066b8d1"
+  tag: ""
 
 # Two of each stateless component, spread over the worker nodes: a node loss or an upgrade does not
 # interrupt the site. The chat is shared between backend replicas through Redis.

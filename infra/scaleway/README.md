@@ -71,11 +71,13 @@ to `backend.hcl`, and run every `tofu init` below as
    it, then `kubectl apply -f gitops/applications.yaml`.
 9. **DNS.** Point `<host>` and `sfu.<host>` of each environment at the `ingress_ips` output.
 
-**Deploying a new version** is two pull requests. First, on `main`: set `image.tag` in
-`gitops/environments/staging/values.yaml` to an application commit published by
-`.github/workflows/images.yml` (any `appVersion` this repository has had); Argo CD deploys it to
-staging. Once staging is checked, copy the same tag into `production/values.yaml` on `main`, then
-open a pull request from `main` to `production`: its merge is what Argo CD deploys to production.
+**Deploying a new version.** The application moves on its own: `.github/workflows/images.yml`
+publishes every commit of its `main` as `sha-<commit>` and, once it passes this template's tests,
+moves `contract-<N>` (the chart's default) to it. Staging follows `contract-<N>`: restart its
+Deployments to take the newest build (`docs/versions.md`). Once staging is checked, write the
+`sha-<commit>` tag it runs into `production/values.yaml` on `main`, then open a pull request from
+`main` to `production`: its merge is what Argo CD deploys to production. A new contract (an
+infrastructure change) comes as a new chart version on `main` and reaches production the same way.
 Chart changes follow the same path, so production never runs a chart staging has not run.
 
 Your copy of this repository holds your environment's values: keep it **private**, and start it

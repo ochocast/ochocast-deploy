@@ -24,7 +24,7 @@ grep -q 'kind: NetworkPolicy' <<<"$out" && ok "network policies rendered when en
 grep -q 'name: t-ochocast-within-release' <<<"$out" \
   && ok "network policies let the release's pods (and helm test) talk to each other" || bad "no within-release policy"
 n=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=bundled --set nodeSelector.pool=x | grep -c 'pool: x')
-[ "$n" = 6 ] && ok "nodeSelector reaches all 6 workloads (with the backup job)" || bad "nodeSelector reaches $n of 6 workloads"
+[ "$n" = 11 ] && ok "nodeSelector reaches all 11 workloads (backup job, transcoding and transcription included)" || bad "nodeSelector reaches $n of 11 workloads"
 helm template t . -f examples/values-minimal.yaml | contains 'proxy-body-size: 16m' \
   && ok "upload thumbnails and subtitles allowed by default" || bad "default ingress refuses bodies over 1 MB"
 helm template t . -f examples/values-scaleway.yaml --set ingress.tls.sfuSecretName=sfu-cert | contains 'secretName: sfu-cert' \
@@ -109,10 +109,17 @@ envs "$(workload "$out" Deployment t-ochocast-backend)" | grep -qx SFU_WEBHOOK_S
 app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' Chart.yaml)
 out=$(helm template t . -f examples/values-scaleway.yaml --set image.tag= --set image.registry=r.example)
 n=$(grep -oE "image: \"r.example/[a-z-]+:$app\"" <<<"$out" | sort -u | wc -l | tr -d ' ')
-[ "$n" = 3 ] && grep -A1 'name: SFU_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" && grep -A1 'name: SFU_RECORDER_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" \
-  && ok "default image tag is the tested app version ($app), worker VMs included" || bad "default tag reaches $n of 3 images, or not the worker VMs"
+[ "$n" = 5 ] && grep -A1 'name: SFU_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" && grep -A1 'name: SFU_RECORDER_IMAGE_TAG' <<<"$out" | grep -q "value: \"$app\"" \
+  && ok "default image tag is the tested app version ($app), worker VMs included" || bad "default tag reaches $n of 5 images, or not the worker VMs"
+[ "$app" = "contract-$(sed -n 's/^contract = \([0-9][0-9]*\)$/\1/p' ../../contract/ochocast.toml)" ] \
+  && ok "appVersion is the contract's moving tag ($app)" || bad "appVersion $app does not match contract/ochocast.toml"
+out=$(helm template t . -f examples/values-onprem.yaml --set image.tag=)
+n=$(grep -cE 'image: .*:contract-[0-9]+"' <<<"$out")
+[ "$n" -gt 0 ] && [ "$(grep -A1 -E 'image: .*:contract-[0-9]+"' <<<"$out" | grep -c 'imagePullPolicy: Always')" = "$n" ] \
+  && ok "the moving tag is always pulled ($n containers)" || bad "contract-<N> images not pulled Always"
+helm template t . -f examples/values-scaleway.yaml | contains 'imagePullPolicy: Always' && bad "a pinned sha- tag is pulled Always" || ok "a pinned tag is pulled once"
 n=$(helm template t . -f examples/values-onprem.yaml --set image.tag= --set image.registry=r.example | grep -oE "image: \"r.example/[a-z-]+:$app\"" | sort -u | wc -l | tr -d ' ')
-[ "$n" = 5 ] && ok "default tag reaches all 5 images in kubernetes mode" || bad "default tag reaches $n of 5 images in kubernetes mode"
+[ "$n" = 7 ] && ok "default tag reaches all 7 images in kubernetes mode" || bad "default tag reaches $n of 7 images in kubernetes mode"
 
 echo "[on-premises: SFU workers in the cluster, public port, private CA]"
 out=$(helm template t . -f examples/values-onprem.yaml)
@@ -131,7 +138,8 @@ grep -A1 'name: AUTH_SERVER_URL' <<<"$out" | grep -q 'value: "https://ochocast.1
   && ok "public port written in the Keycloak URLs" || bad "public port missing from Keycloak URLs"
 grep -A1 'name: REACT_APP_SFU_CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "https://sfu.ochocast.192.0.2.10.nip.io:8443"' \
   && ok "SFU control plane URL has the public port" || bad "SFU URL"
-[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 4 ] && ok "backend, recorder, SFU workers and backup job trust the private CA" || bad "private CA not trusted"
+[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 7 ] && grep -q 'name: SSL_CERT_FILE' <<<"$out" \
+  && ok "backend, recorder, SFU workers, backup, transcoding workers, transcription worker and its recovery job trust the private CA" || bad "private CA not trusted"
 helm template t . -f examples/values-minimal.yaml | contains 'NODE_EXTRA_CA_CERTS\|kind: HorizontalPodAutoscaler' \
   && bad "CA or autoscaler rendered without being asked" || ok "no CA and no autoscaler by default"
 helm template t . -f examples/values-onprem.yaml --set networkPolicy.enabled=true | contains 'name: t-ochocast-sfu-workers$' \
@@ -192,6 +200,34 @@ for e in staging production; do
     && ok "$e GitOps values render with no generated Secret (Argo CD)" || bad "$e GitOps values"
 done
 
+echo "[transcoding and transcription]"
+out=$(helm template t . -f examples/values-onprem.yaml)
+for w in queue ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
+  grep -q "^  name: t-ochocast-$w$" <<<"$out" || bad "no t-ochocast-$w"
+done
+ok "bundled queue, transcode and merge workers, transcription worker and its controller rendered"
+be=$(workload "$out" Deployment t-ochocast-backend)
+grep -A1 'name: TRANSCODING_QUEUE_PROVIDER' <<<"$be" | grep -q 'value: scaleway' \
+  && grep -A1 'name: TRANSCODING_QUEUE_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/transcode"' \
+  && grep -A1 'name: RECORDING_MERGE_QUEUE_URL' <<<"$be" | grep -q '/000000000000/merge"' \
+  && ok "backend sends jobs to the bundled queue over HTTPS" || bad "backend queue settings"
+grep -A1 'name: WORKER_START_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript-control:8443/start"' \
+  && grep -A1 'name: TRANSCRIPTION_API_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript:8443"' \
+  && ok "backend starts the transcription worker through the controller, over HTTPS" || bad "backend transcription settings"
+grep -q 'name: trust-bundle' <<<"$be" && ok "backend trusts the internal CA" || bad "backend does not trust the internal CA"
+grep -q 'kind: Secret' <<<"$(workload "$out" Secret t-ochocast-internal-tls)" && ok "internal certificate generated" || bad "no internal certificate"
+[ "$(workload "$out" Deployment t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
+grep -A1 'name: TRANSCRIPT_ALLOWED_AUDIO_HOSTS' <<<"$out" | grep -q 'value: "s3.ochocast.192.0.2.10.nip.io"' \
+  && ok "transcription worker only downloads from the S3 host" || bad "audio host allow-list"
+grep -q 'resourceNames: \["t-ochocast-transcript"\]\|- t-ochocast-transcript$' <<<"$(workload "$out" Role t-ochocast-transcript-control)" \
+  && ok "the controller may only scale the transcription worker" || bad "controller Role too wide"
+out=$(helm template t . -f examples/values-scaleway.yaml)
+grep -q 'name: t-ochocast-queue$' <<<"$out" && bad "bundled queue rendered with an external one" || ok "external queue: no bundled queue"
+grep -A1 'name: TRANSCODING_QUEUE_ENDPOINT' <<<"$out" | grep -q 'sqs.mnq.fr-par.scaleway.com' && ok "external queue endpoint given to the backend" || bad "external queue endpoint"
+grep -qE '^  name: t-ochocast-(ffmpeg|transcript|queue|internal-tls)' <<<"$(helm template t . -f examples/values-minimal.yaml)" && bad "transcoding rendered without being asked" || ok "no transcoding or transcription by default"
+grep -A1 'name: TRANSCODING_QUEUE_PROVIDER' <<<"$(helm template t . -f examples/values-minimal.yaml)" | grep -q 'value: disabled' \
+  && ok "backend told transcoding is off" || bad "transcoding provider not disabled"
+
 echo "[refused configurations]"
 refuse() { # refuse <expected message> <helm --set ...>
   local want="$1"; shift
@@ -235,6 +271,14 @@ refuse "sfu.mode=kubernetes needs"     --set sfu.mode=kubernetes
 refuse "goes past port 65535"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.iceUdpPortMin=65500
 refuse "minReplicas is above"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.autoscaling.minReplicas=5
 refuse "does not match pattern"        --set ingress.publicPort=https
+refuse "transcoding.enabled needs ingress.tls.enabled" --set transcoding.enabled=true --set ingress.tls.enabled=false
+refuse "transcoding.backendUrl must be an https URL" --set transcoding.enabled=true --set transcoding.backendUrl=http://backend/api
+refuse "transcoding.queue.mode"        -f examples/values-onprem.yaml --set transcoding.queue.mode=redis
+refuse "transcoding.queue.mode=external needs" -f examples/values-onprem.yaml --set transcoding.queue.mode=external
+refuse "endpoint must be https"        -f examples/values-scaleway.yaml --set transcoding.queue.external.endpoint=http://sqs.example.org
+refuse "needs transcoding.queue.external.mergeQueueUrl" -f examples/values-scaleway.yaml --set transcoding.queue.external.mergeQueueUrl=
+refuse "transcription.enabled needs transcoding.enabled" -f examples/values-onprem.yaml --set transcoding.enabled=false
+refuse "needs an https objectStorage.endpoint" -f examples/values-onprem.yaml --set objectStorage.endpoint=http://s3.example.org
 
 echo
 [ "$fails" -eq 0 ] && echo "all chart tests passed" || { echo "$fails chart test(s) failed"; exit 1; }

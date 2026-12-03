@@ -77,10 +77,11 @@ services:
       s3-init:
         condition: service_completed_successfully
 
-  # One-shot: on an empty database, creates the schema the migrations cannot build from zero.
+  # One-shot: on an empty database, creates the schema the migrations cannot build from zero, then
+  # the content search tables that only a migration creates (db-search-schema.js).
   db-bootstrap:
     image: ochocast-backend:local
-    entrypoint: ["sh", "/db-bootstrap.sh"]
+    entrypoint: ["sh", "-c", "sh /db-bootstrap.sh && node /db-search-schema.js"]
     environment:
       PG_HOST: postgres
       PG_PORT: "5432"
@@ -89,6 +90,7 @@ services:
       PG_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./backend/db-bootstrap.sh:/db-bootstrap.sh:ro
+      - ./backend/db-search-schema.js:/db-search-schema.js:ro
     depends_on:
       postgres:
         condition: service_healthy

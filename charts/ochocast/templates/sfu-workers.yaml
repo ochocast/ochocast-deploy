@@ -39,7 +39,7 @@ spec:
       containers:
         - name: sfu
           image: {{ include "ochocast.image" (dict "root" . "image" $k.workerImage) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
           # Worker N (from the pod name <statefulset>-N) takes its own signalling port and UDP range.
           command:
             - sh

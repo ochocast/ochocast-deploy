@@ -40,7 +40,13 @@ spec:
     namespace: production
   syncPolicy:
     automated: { prune: true, selfHeal: true }
-    syncOptions: [CreateNamespace=true]
+    syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
+  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-production-transcript
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -79,4 +85,10 @@ spec:
     namespace: staging
   syncPolicy:
     automated: { prune: true, selfHeal: true }
-    syncOptions: [CreateNamespace=true]
+    syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
+  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-staging-transcript

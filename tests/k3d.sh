@@ -8,8 +8,8 @@
 # upgrades and restarts, then turns the network policies on.
 # Usage: tests/k3d.sh   (needs k3d, kubectl, helm, docker, curl, openssl, jq; host port 80 free)
 #        LOCAL_IMAGES=1 tests/k3d.sh uses ochocast-{frontend,backend,sfu-controlplane,sfu,live-recorder}:local
-#        (docker compose -f docker-compose.yml -f sfu.yml build, in compose/) instead of pulling the
-#        published images.
+#        (docker compose -f docker-compose.yml -f sfu.yml build, in compose/, or images pulled and
+#        retagged by .github/workflows/images.yml) instead of pulling the published images.
 # Never touches your kubeconfig; the cluster is deleted on exit.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -105,6 +105,8 @@ set_=(--set host=$host --set ingress.className=traefik --set ingress.tls.enabled
   --set redis.mode=bundled --set backend.replicas=2
   --set recorder.enabled=true --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.$host
   --set sfu.kubernetes.autoscaling.maxReplicas=1 --set sfu.kubernetes.drainTimeoutSeconds=300)
+# The imported images exist only on the nodes: never pull them (the contract-<N> tag is pulled Always).
+[ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
 helm install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-minimal.yaml "${set_[@]}" \
   --wait --timeout 15m >"$tmp/helm.log" 2>&1 && ok "helm install from an empty database (2 backends, 2 Keycloaks, SFU)" \
   || { bad "helm install"; tail -5 "$tmp/helm.log"; k get pods; exit 1; }

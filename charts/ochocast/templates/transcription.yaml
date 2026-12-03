@@ -1,0 +1,344 @@
+{{- if .Values.transcription.enabled }}
+{{- $tr := .Values.transcription -}}
+{{- $worker := printf "%s-transcript" (include "ochocast.fullname" .) -}}
+{{- $control := printf "%s-transcript-control" (include "ochocast.fullname" .) -}}
+{{- if $tr.worker.modelCache.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $worker }}-models
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $tr.worker.modelCache.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $tr.worker.modelCache.size }}
+---
+{{- end }}
+# The Whisper worker. It sits at 0 pods; the controller below scales it to 1 for each nightly batch
+# and back to 0 after it. Upgrades keep the current count (a batch may be running).
+{{- $current := lookup "apps/v1" "Deployment" .Release.Namespace $worker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $worker }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript
+spec:
+  {{- if $tr.worker.alwaysOn }}
+  replicas: 1
+  {{- else if $current }}
+  replicas: {{ $current.spec.replicas }}
+  {{- else }}
+  replicas: 0
+  {{- end }}
+  # One pod at a time: the model cache volume is ReadWriteOnce.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript") | nindent 8 }}
+    spec:
+      {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 1000) | nindent 6 }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.trustedCA.configMap }}
+      # Python trusts one CA file: the image's public CAs plus trustedCA, for a private S3 certificate.
+      initContainers:
+        - name: trust-bundle
+          image: {{ include "ochocast.image" (dict "root" . "image" $tr.worker.image) | quote }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
+          command: ["sh", "-c", "cat /etc/ssl/certs/ca-certificates.crt /etc/ochocast-ca/ca.crt > /etc/ochocast-trust/ca.crt"]
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true) | nindent 10 }}
+          volumeMounts:
+            - { name: trust, mountPath: /etc/ochocast-trust }
+            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: transcript
+          image: {{ include "ochocast.image" (dict "root" . "image" $tr.worker.image) | quote }}
+          imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            # Audio is only downloaded over HTTPS.
+            - name: NODE_ENV
+              value: production
+            - name: TRANSCRIPT_PORT
+              value: "8080"
+            - name: TRANSCRIPT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.transcription.secretName" . }}
+                  key: apiKey
+            # Audio is only downloaded from the S3 endpoint, over HTTPS (pre-signed URLs).
+            - name: TRANSCRIPT_ALLOWED_AUDIO_HOSTS
+              value: {{ include "ochocast.objectStorage.host" . | quote }}
+            - name: LOCAL_WHISPER_MODEL
+              value: {{ $tr.worker.model | quote }}
+            - name: WHISPER_MODEL_CACHE
+              value: /models
+            - name: HF_HOME
+              value: /models/huggingface
+            - name: HOME
+              value: /tmp
+            {{- if .Values.trustedCA.configMap }}
+            - name: SSL_CERT_FILE
+              value: /etc/ochocast-trust/ca.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/ochocast-trust/ca.crt
+            {{- end }}
+          # The model loads after the port opens: /health answers 503 until then, 500 if it failed.
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $tr.worker.resources | nindent 12 }}
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.trustedCA.configMap }}
+            - { name: trust, mountPath: /etc/ochocast-trust, readOnly: true }
+            {{- end }}
+        {{- include "ochocast.tlsSidecar" (dict "root" . "target" 8080) | nindent 8 }}
+      volumes:
+        - name: models
+          {{- if $tr.worker.modelCache.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $worker }}-models
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.trustedCA.configMap }}
+        - name: trust
+          emptyDir: {}
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+        {{- end }}
+        {{- include "ochocast.tlsSidecar.volume" . | nindent 8 }}
+      {{- with $tr.worker.nodeSelector | default .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $tr.worker.tolerations | default .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $worker }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript") | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+---
+# The controller the backend calls to start and stop the worker (WORKER_START_URL, WORKER_STOP_URL).
+# Its account may only read and change the scale of the worker's Deployment.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [{{ $worker | quote }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $control }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $control }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+data:
+  worker-control.py: |
+    {{- .Files.Get "files/worker-control.py" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript-control") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript-control") | nindent 8 }}
+      annotations:
+        checksum/script: {{ .Files.Get "files/worker-control.py" | sha256sum }}
+    spec:
+      {{- if .Values.securityContext.enabled }}
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 65534
+      {{- end }}
+      serviceAccountName: {{ $control }}
+      # The only pod of the release that calls the Kubernetes API, with the Role above.
+      automountServiceAccountToken: true
+      containers:
+        - name: control
+          image: {{ $tr.control.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/control/worker-control.py"]
+          ports:
+            - { name: https, containerPort: 8443 }
+          env:
+            - name: NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: DEPLOYMENT
+              value: {{ $worker | quote }}
+            - name: IDLE_REPLICAS
+              value: {{ ternary "1" "0" $tr.worker.alwaysOn | quote }}
+            - name: WORKER_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.transcription.secretName" . }}
+                  key: controlToken
+            - name: TLS_CERT
+              value: /etc/ochocast-tls/tls.crt
+            - name: TLS_KEY
+              value: /etc/ochocast-tls/tls.key
+          readinessProbe:
+            tcpSocket: { port: https }
+            periodSeconds: 10
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $tr.control.resources | nindent 12 }}
+          volumeMounts:
+            - { name: control, mountPath: /control, readOnly: true }
+            - { name: internal-tls, mountPath: /etc/ochocast-tls, readOnly: true }
+      volumes:
+        - name: control
+          configMap:
+            name: {{ $control }}
+        {{- include "ochocast.tlsSidecar.volume" . | nindent 8 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $control }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-control
+spec:
+  selector:
+    {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript-control") | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+---
+# Stops a worker a crashed batch left running. The backend's own command, with only the stop URL.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "ochocast.fullname" . }}-transcript-recovery
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcript-recovery
+spec:
+  schedule: {{ $tr.recovery.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript-recovery") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "ochocast.podSecurity" (dict "root" .) | nindent 10 }}
+          {{- with .Values.image.pullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          initContainers:
+            {{- include "ochocast.trustBundle.initContainer" . | nindent 12 }}
+          containers:
+            - name: recovery
+              image: {{ include "ochocast.image" (dict "root" . "image" .Values.backend.image) | quote }}
+              imagePullPolicy: {{ include "ochocast.pullPolicy" . }}
+              command: ["node", "dist/transcription/recover-worker.js"]
+              env:
+                {{- include "ochocast.pg.env" . | nindent 16 }}
+                {{- include "ochocast.transcription.stopEnv" . | nindent 16 }}
+                {{- include "ochocast.trustBundle.env" . | nindent 16 }}
+              {{- include "ochocast.containerSecurity" (dict "root" . "user" 1000 "readOnly" true) | nindent 14 }}
+              resources:
+                requests: { cpu: 10m, memory: 64Mi }
+                limits: { cpu: 200m, memory: 256Mi }
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+                {{- include "ochocast.trustBundle.mount" . | nindent 16 }}
+          volumes:
+            - name: tmp
+              emptyDir: {}
+            {{- include "ochocast.trustBundle.volumes" . | nindent 12 }}
+          {{- include "ochocast.scheduling" . | nindent 10 }}
+{{- end }}

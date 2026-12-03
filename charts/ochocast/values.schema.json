@@ -14,7 +14,7 @@
       "properties": {
         "registry": { "type": "string" },
         "tag": { "type": "string" },
-        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+        "pullPolicy": { "enum": ["", "Always", "IfNotPresent", "Never"] },
         "pullSecrets": { "type": "array" }
       }
     },
@@ -189,6 +189,73 @@
           }
         }
       }
+    },
+    "transcoding": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "existingSecret": { "type": "string" },
+        "backendUrl": { "type": "string" },
+        "queue": {
+          "type": "object",
+          "properties": {
+            "mode": { "enum": ["bundled", "external"] },
+            "bundled": {
+              "type": "object",
+              "properties": { "maxReceiveCount": { "type": "integer", "minimum": 1 } }
+            },
+            "external": {
+              "type": "object",
+              "properties": {
+                "endpoint": { "type": "string" },
+                "region": { "type": "string" },
+                "transcodeQueueUrl": { "type": "string" },
+                "mergeQueueUrl": { "type": "string" },
+                "existingSecret": { "type": "string" }
+              }
+            }
+          }
+        },
+        "worker": {
+          "type": "object",
+          "properties": {
+            "replicas": { "type": "integer", "minimum": 0 },
+            "maxDurationSeconds": { "type": "integer", "minimum": 1 },
+            "extraEnv": { "type": "array" }
+          }
+        },
+        "merge": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "replicas": { "type": "integer", "minimum": 0 },
+            "maxSourceBytes": { "type": "string", "pattern": "^[0-9]+$" },
+            "extraEnv": { "type": "array" }
+          }
+        }
+      }
+    },
+    "transcription": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "schedule": { "type": "string" },
+        "timezone": { "type": "string" },
+        "existingSecret": { "type": "string" },
+        "worker": {
+          "type": "object",
+          "properties": {
+            "model": { "enum": ["tiny", "base", "small", "medium", "large-v2", "large-v3"] },
+            "alwaysOn": { "type": "boolean" },
+            "modelCache": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+          }
+        },
+        "recovery": { "type": "object", "properties": { "schedule": { "type": "string" } } }
+      }
+    },
+    "internalTLS": {
+      "type": "object",
+      "properties": { "existingSecret": { "type": "string" }, "image": { "type": "string" } }
     },
     "trustedCA": {
       "type": "object",

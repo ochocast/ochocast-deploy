@@ -1,0 +1,214 @@
+# What a deployment of Ochocast must provide: the infrastructure contract.
+#
+# The template tracks the application's main branch. Images are built from it and published under the
+# moving tag "contract-<N>" once contract/check.py and the end-to-end tests pass. This file only changes
+# when the application changes what deployments must provide (docs/versions.md):
+#
+# - a new setting: classify it below. "chart" if deployments must give it (then the chart, Compose and
+#   on-premises give it), "default" if the application's default fits every deployment, "dev" if it is
+#   only read in local development or tests;
+# - a new image, PostgreSQL extension or service: provide it in the template, then raise `contract`.
+#
+# Run: python3 contract/check.py ../ochocast
+contract = 1
+
+# "chart" settings the chart gives through a Secret read whole (envFrom), not by name.
+chart_from_secret = ["SCW_ACCESS_KEY", "SCW_SECRET_KEY", "SCW_DEFAULT_PROJECT_ID"]
+
+# Images built from the application, by name in the registry: Dockerfile in the application.
+[images]
+backend = "backend/Dockerfile"
+frontend = "frontend/Dockerfile"
+sfu = "sfuServer/Dockerfile.sfu"
+sfu-controlplane = "sfuServer/Dockerfile.controlplane"
+live-recorder = "liveRecoder/Dockerfile"
+ffmpeg-worker = "ffmpegServer/Dockerfile"
+# Built with --target cpu. The gpu target needs CUDA nodes and is not built (docs/known-issues.md).
+transcript = "ffmpegServer/Dockerfile.transcript"
+
+[postgres]
+# The database user creates them in migrations: it needs CREATE on the database, or an administrator
+# creates them first (docs/production.md).
+extensions = ["uuid-ossp", "unaccent"]
+
+[settings.backend]
+AUTH_CLIENT_ID = "chart"
+AUTH_REALM = "chart"
+AUTH_SECRET = "chart"
+AUTH_SERVER_URL = "chart"
+CONTROL_PLANE_URL = "chart"
+CORS_ALLOWED_ORIGINS = "chart"
+KEYCLOAK_TOKEN_VALIDATION = "chart"
+NODE_ENV = "chart"
+PG_DATABASE = "chart"
+PG_HOST = "chart"
+PG_PASSWORD = "chart"
+PG_PORT = "chart"
+PG_USERNAME = "chart"
+PORT = "chart"
+PUBLIC_API_URL = "chart"
+RECORDING_MERGE_QUEUE_URL = "chart"
+RECORDING_SHARED_SECRET = "chart"
+RECORDING_UPLOAD_DIR = "chart"
+RECORDING_VM_URL = "chart"
+REDIS_URL = "chart"
+SFU_CONTROL_TOKEN = "chart"
+SFU_WEBHOOK_SECRET = "chart"
+STOCK_BRANDING_BUCKET = "chart"
+STOCK_CLIENT_ID = "chart"
+STOCK_MEDIA_BUCKET = "chart"
+STOCK_MINIATURE_BUCKET = "chart"
+STOCK_PROFILE_PICTURE_BUCKET = "chart"
+STOCK_REGION = "chart"
+STOCK_SECRET = "chart"
+STOCK_SERVER_URL = "chart"
+TRANSCODING_CALLBACK_SECRET = "chart"
+TRANSCODING_DISPATCH_SECRET = "chart"
+TRANSCODING_QUEUE_ACCESS_KEY = "chart"
+TRANSCODING_QUEUE_ENDPOINT = "chart"
+TRANSCODING_QUEUE_PROVIDER = "chart"
+TRANSCODING_QUEUE_REGION = "chart"
+TRANSCODING_QUEUE_SECRET_KEY = "chart"
+TRANSCODING_QUEUE_URL = "chart"
+TRANSCRIPTION_API_URL = "chart"
+TRANSCRIPTION_CRON = "chart"
+TRANSCRIPTION_ENABLED = "chart"
+TRANSCRIPTION_TIMEZONE = "chart"
+TRANSCRIPT_API_KEY = "chart"
+UPLOAD_CHECKSUM_MODE = "chart"
+WORKER_CONTROL_TOKEN = "chart"
+WORKER_START_URL = "chart"
+WORKER_STOP_URL = "chart"
+# Path-style S3 URLs by default: every S3-compatible store accepts them.
+STOCK_FORCE_PATH_STYLE = "default"
+PUBLICATION_REQUEST_TTL_DAYS = "default"
+RECORDING_ARMED_BY_DEFAULT = "default"
+RECORDING_MERGE_LEASE_SECONDS = "default"
+RECORDING_MERGE_MAX_ATTEMPTS = "default"
+RECORDING_MERGE_STALE_SECONDS = "default"
+# Fall back to the transcoding queue's keys: one queue service holds both queues.
+RECORDING_MERGE_QUEUE_ACCESS_KEY = "default"
+RECORDING_MERGE_QUEUE_SECRET_KEY = "default"
+TRANSCODING_LEASE_SECONDS = "default"
+TRANSCODING_MAX_ATTEMPTS = "default"
+TRANSCRIPTION_BATCH_SIZE = "default"
+TRANSCRIPTION_TIMEOUT_MS = "default"
+UPLOAD_MAX_BYTES = "default"
+WORKER_HEALTH_DELAY_MS = "default"
+WORKER_HEALTH_RETRIES = "default"
+LOCAL_MERGE_BRIDGE_WORKER_URL = "dev"
+LOCAL_QUEUE_BRIDGE_QUEUE_URL = "dev"
+LOCAL_QUEUE_BRIDGE_WORKER_URL = "dev"
+
+[settings.ffmpeg-worker]
+FFMPEG_WORKER_MODE = "chart"
+NODE_ENV = "chart"
+PORT = "chart"
+STOCK_CLIENT_ID = "chart"
+STOCK_MEDIA_BUCKET = "chart"
+STOCK_MINIATURE_BUCKET = "chart"
+STOCK_REGION = "chart"
+STOCK_SECRET = "chart"
+STOCK_SERVER_URL = "chart"
+TRANSCODING_BACKEND_URL = "chart"
+TRANSCODING_CALLBACK_SECRET = "chart"
+TRANSCODING_DISPATCH_SECRET = "chart"
+TRANSCODING_MAX_DURATION_SECONDS = "chart"
+TRANSCODING_MAX_SOURCE_BYTES = "chart"
+TRANSCODING_WORK_DIR = "chart"
+FFMPEG_PATH = "default"
+FFMPEG_THREADS = "default"
+FFPROBE_PATH = "default"
+TRANSCODING_EXTRACT_AUDIO = "default"
+TRANSCODING_JOB_TIMEOUT_MS = "default"
+TRANSCODING_UPLOAD_CONCURRENCY = "default"
+# Local MinIO fallback when STOCK_* are not set.
+MINIO_ACCESS_KEY = "dev"
+MINIO_ENDPOINT = "dev"
+MINIO_PORT = "dev"
+MINIO_SECRET_KEY = "dev"
+MINIO_USE_SSL = "dev"
+
+[settings.transcript]
+LOCAL_WHISPER_MODEL = "chart"
+NODE_ENV = "chart"
+TRANSCRIPT_ALLOWED_AUDIO_HOSTS = "chart"
+TRANSCRIPT_API_KEY = "chart"
+TRANSCRIPT_PORT = "chart"
+WHISPER_MODEL_CACHE = "chart"
+TRANSCRIPT_MAX_AUDIO_BYTES = "default"
+# cpu and int8 by default; the gpu image sets its own.
+WHISPER_COMPUTE_TYPE = "default"
+WHISPER_DEVICE = "default"
+
+# The SFU image: workers (sfuServer) and the control plane (cmd/controlplane).
+[settings.sfu]
+BACKEND_URL = "chart"
+CONTROL_PLANE_PORT = "chart"
+CONTROL_PLANE_STATE_FILE = "chart"
+CONTROL_PLANE_URL = "chart"
+DRAIN_TIMEOUT = "chart"
+ENABLE_ICE_TCP = "chart"
+ICE_RELAY_ONLY = "chart"
+ICE_UDP_PORT_MAX = "chart"
+ICE_UDP_PORT_MIN = "chart"
+PUBLIC_IP = "chart"
+RECORDING_SHARED_SECRET = "chart"
+SERVER_PORT = "chart"
+SERVER_URL = "chart"
+SFU_CONTROL_PLANE_URL = "chart"
+SFU_CONTROL_TOKEN = "chart"
+SFU_ID = "chart"
+SFU_WEBHOOK_SECRET = "chart"
+STUN_SERVERS = "chart"
+# sfu.mode=scaleway: the control plane creates worker VMs. SCW_ACCESS_KEY, SCW_SECRET_KEY and
+# SCW_DEFAULT_PROJECT_ID come from sfu.scaleway.credentialsSecret (envFrom).
+SCW_ACCESS_KEY = "chart"
+SCW_DEFAULT_PROJECT_ID = "chart"
+SCW_DEFAULT_ZONE = "chart"
+SCW_SECRET_KEY = "chart"
+SFU_IMAGE_TAG = "chart"
+SFU_MANAGED_TAG = "chart"
+SFU_MAX_WORKERS = "chart"
+SFU_RECORDER_IMAGE_TAG = "chart"
+SFU_RECORDER_PORT = "chart"
+SFU_REGISTRY = "chart"
+SFU_WORKER_IMAGE_ID = "chart"
+SFU_WORKER_PORT = "chart"
+SFU_WORKER_SECURITY_GROUP_ID = "chart"
+SFU_WORKER_TYPE = "chart"
+# Public registries need no login.
+SFU_REGISTRY_PASSWORD = "default"
+SFU_REGISTRY_USERNAME = "default"
+# TLS ends at the ingress or the load balancer.
+CERT_FILE = "default"
+ENABLE_HTTPS = "default"
+HTTPS_PORT = "default"
+KEY_FILE = "default"
+# Edge cascading between SFUs: not used by the control plane's routing.
+CASCADE_AUTH_KEY = "default"
+SFU_REGION = "default"
+SFU_ZONE = "default"
+# TURN is optional: deployments that need it set the three (docs/known-issues.md).
+TURN_PASSWORD = "default"
+TURN_SERVER = "default"
+TURN_USERNAME = "default"
+
+[settings.live-recorder]
+BACKEND_PUBLIC_URL = "chart"
+CONTROL_PLANE_URL = "chart"
+RECORDER_SHUTDOWN_GRACE_SECONDS = "chart"
+RECORDING_SHARED_SECRET = "chart"
+SFU_CONTROL_TOKEN = "chart"
+# The Scaleway control plane sets it on the recorder it starts next to each worker.
+RECORDER_SFU_URL = "default"
+RECORDING_RETENTION_HOURS = "default"
+SFU_BASE_URL = "dev"
+
+[settings.frontend]
+REACT_APP_API_PORT = "chart"
+REACT_APP_API_URL = "chart"
+REACT_APP_AUTHORIZATION_ENDPOINT = "chart"
+REACT_APP_CLIENT_ID = "chart"
+REACT_APP_REDIRECT_URI = "chart"
+REACT_APP_SFU_CONTROL_PLANE_URL = "chart"

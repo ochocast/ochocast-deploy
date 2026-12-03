@@ -1,0 +1,30 @@
+{{- if and (include "ochocast.internalTLS.needed" .) (not .Values.internalTLS.existingSecret) }}
+{{- /* A private CA and one certificate for every internal service, generated once and kept: the
+       backend trusts this CA, so a new one on each upgrade would break running pods. Under
+       "helm template" (Argo CD) nothing can be kept: set internalTLS.existingSecret instead. */ -}}
+{{- $name := include "ochocast.internalTLS.secretName" . -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: internal-tls
+  annotations:
+    helm.sh/resource-policy: keep
+type: kubernetes.io/tls
+data:
+  {{- if and $existing (index ($existing.data | default dict) "ca.crt") }}
+  ca.crt: {{ index $existing.data "ca.crt" }}
+  tls.crt: {{ index $existing.data "tls.crt" }}
+  tls.key: {{ index $existing.data "tls.key" }}
+  {{- else }}
+  {{- $ca := genCA (printf "%s internal CA" (include "ochocast.fullname" .)) 3650 }}
+  {{- $names := include "ochocast.internalTLS.names" . | fromJsonArray }}
+  {{- $cert := genSignedCert (first $names) (list) $names 3650 $ca }}
+  ca.crt: {{ $ca.Cert | b64enc }}
+  tls.crt: {{ $cert.Cert | b64enc }}
+  tls.key: {{ $cert.Key | b64enc }}
+  {{- end }}
+{{- end }}

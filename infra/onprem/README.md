@@ -1,7 +1,8 @@
 # On-premises: one Linux machine
 
 The whole platform on a Linux machine you own, on Kubernetes (k3s), with live streaming whose SFU
-workers scale on CPU, video uploads to an S3 storage in the cluster, and HTTPS from a private CA.
+workers scale on CPU, video uploads to an S3 storage in the cluster, transcoding, nightly subtitles
+(Whisper `small` on CPU, about 2 GB of memory during the batch), and HTTPS from a private CA.
 About 30 minutes, most of it building the images.
 
 | Piece | Here | Reference (Scaleway) |
@@ -16,6 +17,8 @@ About 30 minutes, most of it building the images.
 ## Before you start
 
 - Linux with systemd (tested on Ubuntu 26.04), 4 cores and 8 GB of memory at least, 30 GB free.
+- Python 3 (`deploy.sh` checks the application against `contract/ochocast.toml` before building), and
+  outbound HTTPS to Hugging Face the first night (the Whisper model, kept on a volume).
 - Docker Engine, git, curl, openssl, jq, and [helm](https://helm.sh/docs/intro/install/) 3.
 - `sudo`, once, for k3s.
 - Ports 8443, 8088 and 9080 (TCP) free on the machine. 80 and 443 can stay in use by something else.

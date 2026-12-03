@@ -12,6 +12,9 @@
 | SFU control plane | Creates rooms, routes streamers (WHIP) and viewers to a worker. On Scaleway it can also create and delete worker VMs on demand. | `sfuServer/Dockerfile.controlplane` | workers |
 | SFU worker | Relays WebRTC media (Pion). Registers itself with the control plane. | `sfuServer/Dockerfile.sfu` | public IP, open UDP range |
 | coturn | Relays media for viewers behind restrictive networks. Optional. | Ubuntu package | public IP, UDP 3478 and a relay range |
+| FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles) and merge the segments of a recording. Two Deployments of the same image (`FFMPEG_WORKER_MODE` transcode or merge), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
+| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and a key pair |
+| Transcription worker | Whisper (faster-whisper) behind an HTTP API: the backend sends it audio URLs in a nightly batch and stores subtitles. Scaled from 0 to 1 pod for the batch by a small controller (`worker-control.py`), so it costs nothing in between. Chart `transcription.enabled`. | `ffmpegServer/Dockerfile.transcript` (target `cpu`) | S3 over HTTPS, a volume for the model, 2 to 4 GB of memory |
 | live recorder | Records the lives of armed tracks to MP4 and uploads each one to the backend as a segment for the organizer. Optional: `compose/sfu.yml`, chart `recorder.enabled`. One shared recorder, or one on each worker VM with `sfu.mode=scaleway`. | `liveRecoder/Dockerfile` | the SFU (WebRTC viewer), the backend (`RECORDING_SHARED_SECRET`), a disk |
 
 ## Traffic
@@ -47,9 +50,33 @@ armed. When the live stops, the backend stops the recorder, and the recorder upl
 unlisted segment. The organizer lists segments under `GET /api/recordings/track/<id>` and can publish
 them. Arming during a live starts the recorder at once; disarming stops it and keeps the segment.
 
-Merging segments needs a queue this template does not run: the API answers 503 for it.
+With `transcoding.enabled`, the organizer can merge segments into one video: the backend queues a
+merge job, the merge worker joins the files and the result is transcoded like an upload. Without it,
+the API answers 503 for a merge.
+
+## Transcoding and subtitles
+
+A browser uploads a video in parts straight to S3, then the backend queues a transcoding job. The
+relay next to a transcoding worker takes it from the queue and posts it to the worker, signed with
+`TRANSCODING_DISPATCH_SECRET`. The worker downloads the source, makes the renditions and thumbnails,
+uploads them, and reports to the backend's public URL (`TRANSCODING_BACKEND_URL`, HTTPS) signed with
+`TRANSCODING_CALLBACK_SECRET`. A job that fails with a server error comes back to the queue a minute
+later; after five tries it goes to the dead-letter queue, and the backend marks the video failed when
+its lease runs out.
+
+Every night (`transcription.schedule`), the backend asks the controller to start the transcription
+worker, waits for its health check, sends the audio of each new video (pre-signed S3 URL), stores
+the subtitles, and stops the worker. A CronJob stops it if the backend died during a batch.
+
+Internal calls (backend to queue, relays to queue, backend to the transcription worker and its
+controller) use HTTPS with the release's internal CA (`internalTLS`): the application refuses plain
+HTTP for them in production.
 
 ## Settings each component reads
+
+The complete list, with what provides each one, is the infrastructure contract
+[`contract/ochocast.toml`](../contract/ochocast.toml), checked against the application by
+`contract/check.py` ([`versions.md`](versions.md)). The main ones:
 
 Frontend: `REACT_APP_API_URL`, `REACT_APP_API_PORT`, `REACT_APP_AUTHORIZATION_ENDPOINT`
 (the realm issuer URL), `REACT_APP_CLIENT_ID`, `REACT_APP_REDIRECT_URI`,
@@ -61,7 +88,19 @@ Backend: `PORT`, `NODE_ENV`, `PUBLIC_API_URL`, `PG_HOST`, `PG_PORT`, `PG_DATABAS
 `STOCK_SECRET`, `STOCK_MEDIA_BUCKET`, `STOCK_MINIATURE_BUCKET`, `STOCK_PROFILE_PICTURE_BUCKET`,
 `STOCK_BRANDING_BUCKET`, `CONTROL_PLANE_URL`, `SFU_CONTROL_TOKEN`, `CORS_ALLOWED_ORIGINS`, and
 optionally `REDIS_URL`, `RECORDING_VM_URL`, `RECORDING_SHARED_SECRET`, `SFU_WEBHOOK_SECRET`,
-`RECORDING_UPLOAD_DIR`, `UPLOAD_CHECKSUM_MODE`, and for transcoding (off here) `TRANSCODING_QUEUE_PROVIDER` and its settings.
+`RECORDING_UPLOAD_DIR`, `UPLOAD_CHECKSUM_MODE`, for transcoding `TRANSCODING_QUEUE_PROVIDER`
+(`scaleway`, the SQS client, or `disabled`), `TRANSCODING_QUEUE_ENDPOINT`, `_REGION`, `_URL`,
+`_ACCESS_KEY`, `_SECRET_KEY`, `TRANSCODING_DISPATCH_SECRET`, `TRANSCODING_CALLBACK_SECRET`,
+`RECORDING_MERGE_QUEUE_URL`, and for subtitles `TRANSCRIPTION_ENABLED`, `TRANSCRIPTION_API_URL`,
+`TRANSCRIPT_API_KEY`, `WORKER_START_URL`, `WORKER_STOP_URL`, `WORKER_CONTROL_TOKEN`,
+`TRANSCRIPTION_CRON`, `TRANSCRIPTION_TIMEZONE`.
+
+FFmpeg worker: `FFMPEG_WORKER_MODE`, `TRANSCODING_BACKEND_URL`, the two job secrets, the `STOCK_*`
+storage settings, `TRANSCODING_WORK_DIR`, `TRANSCODING_MAX_DURATION_SECONDS` (transcode) or
+`TRANSCODING_MAX_SOURCE_BYTES` (merge).
+
+Transcription worker: `TRANSCRIPT_API_KEY`, `TRANSCRIPT_ALLOWED_AUDIO_HOSTS` (the S3 host),
+`LOCAL_WHISPER_MODEL`, `WHISPER_MODEL_CACHE`, `TRANSCRIPT_PORT`.
 
 Recorder: `BACKEND_PUBLIC_URL`, `RECORDING_SHARED_SECRET`, `CONTROL_PLANE_URL` and
 `SFU_CONTROL_TOKEN` (shared recorder), or `RECORDER_SFU_URL` (on a worker VM, set by its bootstrap
@@ -81,10 +120,12 @@ What you must provide if you bring your own instead of using the template's.
 |---|---|---|
 | Kubernetes | A supported version, a default StorageClass (for bundled PostgreSQL and SFU state), an ingress controller. A CNI that enforces NetworkPolicy if you enable them. | `kubectl get nodes`, `kubectl get storageclass` |
 | Ingress + TLS | Routes `/`, `/api`, `/socket.io` of one host, websockets allowed. With `sfu.mode=scaleway` and the recorder, `/api/recordings/segments` takes bodies up to 8 GB for 30 minutes (the chart sets this for ingress-nginx; a Traefik needs `readTimeout: 0`). | `helm test` |
-| PostgreSQL | Version 15, one database and one non-admin user owning it, reachable from the backend, backed up. | `psql -c 'select 1'` from the cluster |
+| PostgreSQL | Version 15, one database and one non-admin user owning it, reachable from the backend, backed up. The extensions `uuid-ossp` and `unaccent` (the user creates them in migrations: give it `CREATE` on the database, or create them first as an administrator). Session pooling only: no PgBouncer in transaction mode (migrations take an advisory lock). | `psql -c 'select 1'` from the cluster |
 | S3 | Path-style addressing, pre-signed URLs and multipart uploads, a public URL browsers can reach, CORS allowing `GET` and `PUT` from your site's origin and exposing `ETag`, 4 buckets. | upload and play a video |
 | Keycloak | A realm with: public client (standard flow, PKCE S256, redirect `https://<host>/*`, web origin `https://<host>`), confidential client with a secret for the backend. Admin console not public. See `compose/keycloak/ochocast-realm.json`. | `/realms/<realm>/.well-known/openid-configuration` answers |
 | SFU | A control plane URL the browser and backend reach, and at least one registered worker with a public IP and an open UDP range. | `POST /room/create` returns `ready` |
+| Job queue | Transcoding on: the SQS query API over HTTPS (`ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, SigV4), two queues with a visibility timeout above the longest job (65 minutes) and a dead-letter queue. Or the bundled one. | the relays log `relaying <queue> to <worker>`, then no `receive failed` |
+| Transcription | Subtitles on: memory for the model (2 GB for `small`), outbound HTTPS to Hugging Face on first start (or a pre-filled model volume), the S3 endpoint over HTTPS. | the nightly batch logs, or `POST /start` on the controller |
 | TURN | Optional. coturn with long-term credentials, UDP/TCP 3478 and a relay range. | a Trickle ICE test lists a `relay` candidate |
 
 ## Equivalent services
@@ -97,6 +138,8 @@ What you must provide if you bring your own instead of using the template's.
 | Keycloak | VM or pod | pod or EC2 | pod | pod | pod | Keycloak operator, Compose file here |
 | SFU autoscaling | worker VMs on demand (`sfu.mode=scaleway`) | worker pods, HPA on CPU (`sfu.mode=kubernetes`, nodes with public IPs) | same | same | same | worker pods, HPA on CPU (`sfu.mode=kubernetes`, [`infra/onprem/`](../infra/onprem/)) |
 | DNS | Domains and DNS | Route 53 | Cloud DNS | Azure DNS | OVHcloud DNS | any |
+| Job queue | Queues (SQS API) | SQS | none with the SQS API: bundled ElasticMQ | none: bundled ElasticMQ | none: bundled ElasticMQ | bundled ElasticMQ |
+| Subtitles | worker pod (CPU), or a GPU pool | pod, GPU node group | pod, GPU node pool | pod, GPU node pool | pod | pod (CPU) |
 | Registry | Container Registry | ECR | Artifact Registry | ACR | Managed Private Registry | Harbor, ghcr.io |
 
 WebRTC needs public IPs and open UDP ports on the SFU workers: an HTTP load balancer is not enough.
