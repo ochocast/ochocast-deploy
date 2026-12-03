@@ -2,6 +2,19 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
+## Unreleased
+
+Data safety
+- The empty-database bootstrap now reads the database itself. Before, any failure of its check (a
+  connection error, a change in TypeORM's output) ran `schema:sync` on the database and marked pending
+  migrations as applied, even with data in it. A database holding tables but no recorded migration is
+  now refused, with a message saying why, and so is an interrupted first start whose tables hold rows
+  ([operations](docs/operations.md#first-start-and-upgrades)).
+- A dump that fails or comes out empty no longer counts as a backup: nothing is published and older
+  backups are kept, in the chart and in Compose. Before, a failed `pg_dumpall` could be uploaded as a
+  success while older backups kept expiring. The backup job needs room for the dump and its compressed
+  copy at once. What a killed dump leaves behind is removed before the next one.
+
 ## 0.4.0
 
 Follows the application's new recording flow. Needs `ochocast/ochocast@fd9edca` (ochocast/ochocast#179)

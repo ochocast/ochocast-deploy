@@ -16,9 +16,12 @@ The latest chart release receives fixes. Images are rebuilt from the application
 
 ```bash
 cosign verify ghcr.io/ochocast/ochocast-deploy/ochocast-backend:<appVersion> \
-  --certificate-identity-regexp 'https://github.com/ochocast/ochocast-deploy/.github/workflows/images.yml@.*' \
+  --certificate-identity-regexp 'https://github.com/ochocast/ochocast-deploy/.github/workflows/images.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 The chart itself (`oci://ghcr.io/ochocast/charts/ochocast`) is signed the same way by
-`.github/workflows/release.yml`.
+`.github/workflows/release.yml`, from the release tag: its identity ends in `@refs/tags/v<version>`.
+
+An image is signed, and gets its commit tag, only after both platforms pass the vulnerability gate.
+Tags named `candidate-*` are builds that may have failed it: do not deploy them.

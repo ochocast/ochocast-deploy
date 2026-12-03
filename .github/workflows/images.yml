@@ -2,12 +2,16 @@ name: images
 
 # Builds the five Ochocast images from the application commit in charts/ochocast/Chart.yaml
 # (appVersion) and publishes them as ghcr.io/<this repository>/<name>:<commit>, the chart's
-# defaults. Runs when that commit changes, or by hand. Its last job fails while a package is private. Each image carries an SBOM and build
-# provenance, is signed with Sigstore (keyless, by this workflow's identity) and scanned by Trivy:
-# the job fails on a critical vulnerability that has a fix, and every finding goes to the
-# repository's code scanning alerts. Verify an image:
+# defaults. Runs when that commit changes, or by hand. Each image carries an SBOM and build
+# provenance, and is scanned on both platforms before signing and promotion to the commit tag.
+# A fixable critical vulnerability fails the job. Findings are retained as the run's
+# "trivy-<name>" artifact; a code scanning upload failure is reported as a warning.
+# Builds initially use run-specific candidate tags, which require a registry retention policy.
+# Only a main-branch run signs or promotes; manual runs on other branches scan candidates only.
+# On main, the last job fails while a package is private.
+# Verify an image:
 #   cosign verify ghcr.io/<repository>/<name>:<commit> \
-#     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@.*' \
+#     --certificate-identity-regexp 'https://github.com/<repository>/.github/workflows/images.yml@refs/heads/main$' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 on:
   push:
@@ -20,11 +24,15 @@ permissions:
   contents: read
   packages: write
   id-token: write          # keyless signing
-  security-events: write   # vulnerability reports
+  security-events: write   # vulnerability reports to code scanning
+  actions: read            # required by the code scanning upload
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Select platform from the registry index, never a single-platform image in the local daemon.
+      TRIVY_IMAGE_SRC: remote
     strategy:
       fail-fast: false
       matrix:
@@ -62,38 +70,109 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ steps.app.outputs.commit }}
+          tags: ghcr.io/${{ github.repository }}/${{ matrix.name }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.app.outputs.commit }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.description=Ochocast ${{ matrix.name }}, built from github.com/ochocast/ochocast@${{ steps.app.outputs.commit }} (MIT)
-      - name: Sign
-        run: cosign sign --yes "ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
-      - name: Scan (report)
+      - name: Scan amd64 (report)
+        id: report_amd64
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
         with:
           image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
           format: sarif
-          output: trivy-${{ matrix.name }}.sarif
+          output: trivy-${{ matrix.name }}-amd64.sarif
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-      - uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
-        if: always()
-        with:
-          sarif_file: trivy-${{ matrix.name }}.sarif
-          category: image-${{ matrix.name }}
-      - name: Scan (gate on fixable critical vulnerabilities)
+          limit-severities-for-sarif: true
+      - name: Scan arm64 (report)
+        id: report_arm64
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy-${{ matrix.name }}-arm64.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          skip-setup-trivy: true
+      - name: Scan amd64 (critical gate)
+        id: gate_amd64
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
         with:
           image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          skip-setup-trivy: true
+      - name: Scan arm64 (critical gate)
+        if: ${{ !cancelled() && steps.report_amd64.outcome == 'success' && steps.report_arm64.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      - name: Sign scanned digest
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: cosign sign --yes "ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+      - name: Promote scanned digest to commit tag
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT: ${{ steps.app.outputs.commit }}
+        run: |
+          docker buildx imagetools create --prefer-index=false \
+            --metadata-file "$RUNNER_TEMP/promoted.json" \
+            --tag "$IMAGE:$COMMIT" "$IMAGE@$DIGEST"
+          promoted=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/promoted.json")
+          if [ "$promoted" != "$DIGEST" ]; then
+            echo "::error::Promoted digest differs from the scanned and signed digest"
+            exit 1
+          fi
+      # Retain reports even if a vulnerability gate fails.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: trivy-${{ matrix.name }}
+          path: trivy-${{ matrix.name }}-*.sarif
+          if-no-files-found: warn
+      - name: Upload amd64 report to code scanning
+        id: sarif_amd64
+        if: ${{ !cancelled() && steps.report_amd64.outcome == 'success' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-${{ matrix.name }}-amd64.sarif
+          category: image-${{ matrix.name }}-amd64
+      - name: Upload arm64 report to code scanning
+        id: sarif_arm64
+        if: ${{ !cancelled() && steps.report_arm64.outcome == 'success' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-${{ matrix.name }}-arm64.sarif
+          category: image-${{ matrix.name }}-arm64
+      - name: Warn if code scanning reports were not uploaded
+        if: ${{ !cancelled() && (steps.sarif_amd64.outcome == 'failure' || steps.sarif_arm64.outcome == 'failure') }}
+        run: echo '::warning::Code scanning upload failed; inspect the upload logs and retained SARIF artifact.'
 
   # The chart pulls these images without credentials: fail while a package is still private.
+  # Only on main: other branches do not publish the commit tag it checks.
   public:
     needs: build
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

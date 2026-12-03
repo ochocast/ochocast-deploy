@@ -18,6 +18,11 @@ jobs:
         with:
           version: v4.2.0
       - run: tests/chart.sh
+      - name: Backup failure injection (no database or network)
+        run: |
+          image=$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' compose/docker-compose.yml | head -1)
+          docker pull "$image"
+          tests/backup.sh
 
   terraform:
     runs-on: ubuntu-latest
@@ -62,6 +67,8 @@ jobs:
           ref: ${{ steps.app.outputs.commit }}
           path: ochocast-src
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
+      # Uses the backend image compose.sh just built.
+      - run: tests/bootstrap.sh
 
   live-e2e:
     runs-on: ubuntu-latest

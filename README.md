@@ -223,6 +223,8 @@ tests/compose.sh     End-to-end test: Compose from empty, register, token, API c
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
 tests/images.sh      Anyone can pull the five default images for appVersion (needs curl, jq)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
+tests/bootstrap.sh   Empty-database bootstrap on a real PostgreSQL: a used database is never synchronised (needs docker)
+tests/backup.sh      Failures injected into the backup commands of the chart and Compose (needs helm, docker, python3)
 infra/**/tests/      Terraform tests with mocked providers (OpenTofu 1.8+): `tofu init && tofu test` in the module
 ```
 

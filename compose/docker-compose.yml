@@ -106,14 +106,27 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        umask 077
+        work=
+        trap '[ -z "$$work" ] || rm -rf "$$work"' EXIT
+        trap 'exit 1' HUP INT TERM
         while true; do
+          # Left by a dump killed before its trap ran: plain text that retention would never remove.
+          rm -rf /backups/.dump.*
           f=/backups/ochocast-$$(date -u +%Y%m%dT%H%M%SZ).sql.gz
-          if pg_dumpall --clean --if-exists | gzip > "$$f.tmp" && mv "$$f.tmp" "$$f"; then
+          # Check each stage separately: POSIX sh cannot detect a failed pipeline producer.
+          if work=$$(mktemp -d /backups/.dump.XXXXXX) &&
+             pg_dumpall --clean --if-exists > "$$work/dump.sql" &&
+             test -s "$$work/dump.sql" &&
+             gzip -c "$$work/dump.sql" > "$$work/dump.sql.gz" &&
+             mv "$$work/dump.sql.gz" "$$f" && rm -rf "$$work"; then
             echo "backup: $$f"
+            find /backups -name 'ochocast-*.sql.gz' -mtime +"$$RETENTION_DAYS" -delete
           else
-            rm -f "$$f.tmp"; echo "backup FAILED" >&2
+            [ -z "$$work" ] || rm -rf "$$work"
+            echo "backup FAILED" >&2
           fi
-          find /backups -name 'ochocast-*.sql.gz' -mtime +"$$RETENTION_DAYS" -delete
+          work=
           sleep 86400
         done
     volumes:

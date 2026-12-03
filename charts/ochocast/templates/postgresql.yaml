@@ -147,7 +147,7 @@ spec:
             {{- include "ochocast.selectorLabels" (dict "root" . "component" "backup") | nindent 12 }}
         spec:
           restartPolicy: OnFailure
-          {{- include "ochocast.podSecurity" (dict "root" .) | nindent 10 }}
+          {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) | nindent 10 }}
           initContainers:
             - name: dump
               image: {{ $pg.image | quote }}
@@ -156,8 +156,21 @@ spec:
                 - -c
                 - |
                   set -eu
+                  umask 077
+                  # Left by a dump killed before its trap ran: the upload cannot read it.
+                  rm -rf /backup/.dump.*
                   f=/backup/ochocast-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
-                  pg_dumpall --clean --if-exists | gzip > "$f"
+                  work=$(mktemp -d /backup/.dump.XXXXXX)
+                  trap 'rm -rf "$work"' EXIT
+                  trap 'exit 1' HUP INT TERM
+                  # POSIX sh has no pipefail: check the dump before compressing it.
+                  pg_dumpall --clean --if-exists > "$work/dump.sql"
+                  test -s "$work/dump.sql"
+                  gzip -c "$work/dump.sql" > "$work/dump.sql.gz"
+                  rm -f "$work/dump.sql"
+                  # The upload container reads through the backup volume's fsGroup.
+                  chmod 640 "$work/dump.sql.gz"
+                  mv "$work/dump.sql.gz" "$f"
                   echo "dumped $(du -h "$f" | cut -f1) to $f"
               env:
                 - { name: PGHOST, value: {{ $name | quote }} }
