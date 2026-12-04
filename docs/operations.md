@@ -155,7 +155,13 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 ## First start and upgrades
 
 - On an **empty database**, the backend's `db-migrate` step creates the schema from the code and
-  marks every migration as applied (see known issues). It skips that step afterwards.
+  marks every migration as applied (see known issues). It skips that step afterwards. It then creates
+  the content search tables, which are not part of that schema, if they are missing.
+- Content search needs the PostgreSQL extension `unaccent`. The application's user creates it when it
+  owns the database, or has `CREATE` on it (PostgreSQL 13 or later, with the contrib modules). If not,
+  the first start stops with `db-search-schema: permission denied to create extension "unaccent"`: run
+  `CREATE EXTENSION unaccent` as an administrator **in the application's database**, and the next start
+  finishes (Kubernetes retries by itself). Compose is not concerned: its user is a superuser.
 - On **every rollout**, `db-migrate` applies pending migrations before the new backend pods start,
   under a PostgreSQL advisory lock: with several replicas, one migrates and the others wait.
 - Upgrade with `helm upgrade --reset-then-reuse-values` ([upgrading](upgrading.md)).
