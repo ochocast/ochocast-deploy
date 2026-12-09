@@ -238,5 +238,54 @@ class WorkerControl(unittest.TestCase):
         self.assertEqual(FakeKubernetes.patches[1][3], {"spec": {"replicas": 0}})
 
 
+class ContractCheck(unittest.TestCase):
+    """contract/check.py finds the settings an application source reads, however it reads them."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check", os.path.join(HERE, "..", "contract", "check.py"))
+        cls.check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.check)
+
+    def names(self, text, ext=".ts"):
+        return set(self.check.names_in(text, ext))
+
+    def test_finds_settings_read_through_helpers(self):
+        ts = """
+            const a = process.env.DIRECT_READ;
+            const b = process.env['BRACKET_READ'];
+            const c = positiveInteger('TRANSCODING_REDISPATCH_AFTER_SECONDS', 7200) * 1000;
+            const d = required("REQUIRED_ONE");
+            const e = readEnv('READ_ENV');
+            const f = envBool(`ENV_BOOL`);
+            const g = optionalNumber('OPTIONAL_NUMBER', 3);
+            const h = this.configService.get<number>('CONFIG_GET');
+            const i = cfg.getOrThrow<string>('CONFIG_GET_OR_THROW');
+            const j = this.settings.getOrThrow('ANY_GET_OR_THROW');
+            const k = parse_int_setting('SNAKE_CASE_HELPER');
+            const QUEUE_SETTINGS = ['LISTED_ONE', 'LISTED_TWO'];
+        """
+        self.assertEqual(self.names(ts), {
+            "DIRECT_READ", "BRACKET_READ", "TRANSCODING_REDISPATCH_AFTER_SECONDS", "REQUIRED_ONE", "READ_ENV",
+            "ENV_BOOL", "OPTIONAL_NUMBER", "CONFIG_GET", "CONFIG_GET_OR_THROW", "ANY_GET_OR_THROW",
+            "SNAKE_CASE_HELPER", "LISTED_ONE", "LISTED_TWO"})
+        go = 'port := os.Getenv("SERVER_PORT")\nmax := envInt("MAX_WORKERS", 4)\nid := mustGetenv("SFU_ID")'
+        self.assertEqual(self.names(go, ".go"), {"SERVER_PORT", "MAX_WORKERS", "SFU_ID"})
+
+    def test_ignores_other_calls_with_upper_case_strings(self):
+        ts = """
+            this.logger.warn('UPLOAD_FAILED');
+            throw new HttpException('NOT_FOUND', 404);
+            headers.get('X_REQUEST_ID');
+            const p = endpoint('API_ROOT');
+            t('HELLO_WORLD');
+            setInterval('TICK', 10);
+            const role = requireRole('ADMIN');
+        """
+        self.assertEqual(self.names(ts), set())
+        self.assertEqual(self.names('fmt.Println("DONE")\nlog.Printf("FAILED")', ".go"), set())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

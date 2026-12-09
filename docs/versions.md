@@ -23,7 +23,11 @@ python3 contract/check.py ../ochocast
 
 It fails on anything the contract does not know: a new setting, a new or removed Dockerfile, a new
 extension, a `chart` setting the chart never sets. It notes `chart` settings the application no
-longer reads.
+longer reads. A setting is found when the code reads `process.env`/`os.Getenv`/`os.environ`, calls
+Nest's `ConfigService.get`/`getOrThrow`, or calls any helper with an `UPPER_CASE` string first
+argument whose name has a word like `env`, `int`, `integer`, `number`, `bool`, `required`,
+`optional`, `setting` or `config` (`positiveInteger('X', 7200)`, `envBool("X")`); `tests/scripts.sh`
+covers these forms.
 
 ## Image tags
 
