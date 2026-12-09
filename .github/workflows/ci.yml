@@ -4,6 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Tests the template against another commit of the application, e.g. a pull request's branch:
+  # gh workflow run ci.yml --ref <this branch> -f app_ref=<application branch or commit>
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: Branch, tag or commit of ochocast/ochocast to test against
+        default: main
 
 # Actions are pinned to commits (a tag can be moved); the comment names the release.
 permissions:
@@ -35,7 +42,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - run: python3 contract/check.py ochocast-src
 
@@ -78,7 +85,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
       # Uses the backend image compose.sh just built.
@@ -92,7 +99,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/media-compose.sh
 
@@ -103,7 +110,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/live.sh
 
@@ -114,7 +121,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -140,7 +147,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ochocast/ochocast
-          ref: main
+          ref: ${{ inputs.app_ref || 'main' }}
           path: ochocast-src
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
