@@ -2,11 +2,15 @@
 
 ## Images
 
-This repository publishes seven images, built for amd64 and arm64 from the application's `main`
-(`.github/workflows/images.yml`, [`versions.md`](versions.md)):
+This repository publishes seven images, built for amd64 and arm64 (each on a runner of that
+architecture, no emulation) from the application's `main` (`.github/workflows/images.yml`,
+[`versions.md`](versions.md)):
 `ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,sfu-controlplane,sfu,live-recorder,ffmpeg-worker,transcript}`.
 Each commit is tagged `sha-<12 characters>`; `contract-<N>`, the chart's default, is the newest one that
-fits this template and passed its end-to-end test. They are the chart's defaults, so a plain install
+fits this template and passed its end-to-end test: an image whose scan fails still leaves the
+others published under `sha-`, but `contract-<N>` waits until all seven pass. The vulnerability
+database is downloaded once per run, from `mirror.gcr.io` or `ghcr.io`, retried, so a registry
+hiccup does not fail the scans. They are the chart's defaults, so a plain install
 needs no build, no registry of your own and no pull credentials, for the chart's pods as for the SFU
 worker VMs of `sfu.mode=scaleway`. Check with `tests/images.sh`: it fails when an image is private or
 missing for the chart's tag. A release tag is refused while it fails.
@@ -76,6 +80,7 @@ you leave their `existingSecret` empty; set them yourself under Argo CD or `helm
 | `sfu-control-token` (generated unless `sfu.mode=external`) | `token` | `SFU_CONTROL_TOKEN`, shared by the control plane, its workers, the backend and the recorder (`sfu.controlToken.existingSecret`) |
 | `recording-shared-secret` (recording on; generated unless you run the recorder yourself) | `secret` | `RECORDING_SHARED_SECRET`, shared by the backend and the recorder, copied to each worker VM with `sfu.mode=scaleway` (`recorder.sharedSecret.existingSecret`) |
 | `sfu-webhook-secret` (recording on; generated unless `sfu.mode=external`) | `secret` | `SFU_WEBHOOK_SECRET`, shared by the backend and the SFU workers, copied to each worker VM with `sfu.mode=scaleway` (`sfu.webhookSecret.existingSecret`) |
+| TURN credentials (`sfu.turn.urls` set) | `username`, `password` | the TURN relay's user and password, given to the SFU workers (`sfu.turn.existingSecret`, keys `usernameKey`, `passwordKey`) |
 | redis URL (`redis.mode=external` only) | `url` | `redis://[:password@]host:6379` (`redis.external.existingSecret`) |
 | `<release>-transcoding` (transcoding on, generated) | `dispatchSecret`, `callbackSecret`, `accessKey`, `secretKey` | the two job secrets (32+ characters) shared by the backend and the FFmpeg workers, and the bundled queue's key pair (`transcoding.existingSecret`) |
 | `ochocast-queue` (`transcoding.queue.mode=external` only) | `accessKey`, `secretKey` | key pair of your SQS queues (`transcoding.queue.external.existingSecret`) |
@@ -142,7 +147,16 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 ## Transcoding and subtitles
 
 - Jobs waiting in a queue: `kubectl logs deploy/<release>-ffmpeg-transcode -c relay`. A
-  job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`).
+  job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`), which the
+  alert `OchocastJobsDeadLettered` reports (Monitoring, below).
+- Job pacing (`transcoding.jobs`) is checked against the queue: a claimed job is its worker's for
+  `leaseSeconds` (3600), the queue hides a delivered message for `queue.visibilityTimeoutSeconds`
+  (3900, at least the lease + 60), and the backend sends again a job nobody claimed only after
+  `redispatchAfterSeconds`, above `maxReceiveCount` x the visibility timeout (by default
+  (5 + 1) x 3900 = 23400 s). Sooner, a job merely late in the queue would be sent twice. With an
+  external queue, set `transcoding.queue.external.maxReceiveCount` to its redrive policy's. A
+  backlog longer than that delay still gets one extra message per job: the worker that receives
+  the second one finds the job done or running and drops it.
 - Run a subtitle batch now instead of waiting for the night: start the worker
   (`kubectl scale deploy/<release>-transcript --replicas=1`), or change
   `transcription.schedule`. The backend stops it after the batch; the recovery job stops it if the
@@ -186,6 +200,17 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   migrations not recorded yet, in the same order, and removes it. If no migration is recorded and any
   other table holds rows by then (a restore, for example), or cannot be read, it is refused the same
   way.
+
+## Administrators
+
+The application's administrators (site configuration, deleting any video, search over every
+video) are the users whose row in `user_entity` has `role = 'admin'`; the backend creates every
+user as `user` at the first sign-in. List their e-mail addresses in `admins` (Compose:
+`ADMIN_EMAILS`): a CronJob of the release (`<release>-admins`, every 5 minutes, Compose: the
+`admins` service) runs `files/admins.sql` as the application's database user and promotes those
+that have signed in. It compares the addresses without case, only promotes, and touches no other
+row: to remove an administrator, take the address out of the list, then
+`UPDATE user_entity SET role = 'user' WHERE email = '...'`.
 
 ## Moving existing data
 
@@ -287,6 +312,19 @@ adds these alerts:
 | `OchocastBackupFailed` | a database backup job failed |
 | `OchocastBackupLate` (critical) | no successful backup for 26 hours |
 | `OchocastSFUAtCapacity` | the SFU workers stayed at `maxReplicas` for 15 minutes |
+| `OchocastJobsDeadLettered` | transcoding on: a transcode or merge job reached its dead-letter queue (it failed `maxReceiveCount` times) |
+| `OchocastQueueRelayErrors` | transcoding on: a queue relay failed more than 3 receive or acknowledge calls in 15 minutes |
+| `OchocastQueueDepthUnknown` | transcoding on: the relays could not read the queue depths for 30 minutes |
+
+With transcoding, `metrics.serviceMonitor.enabled` also adds a PodMonitor for the queue relays
+(port `relay-metrics`, 9100): `ochocast_relay_messages_total{result=done|refused|retried}`,
+`ochocast_relay_errors_total{stage}`, and `ochocast_queue_messages` /
+`ochocast_queue_messages_in_flight` with `kind="main"` or `kind="dead_letter"`, read with
+`GetQueueAttributes` at most every 30 seconds. The bundled queue's dead-letter queues are watched
+by default; for an external queue give `transcoding.queue.external.transcodeDeadLetterQueueUrl` and
+`mergeDeadLetterQueueUrl` (its key then needs `GetQueueAttributes` on them). After fixing the cause
+of an alert on dead-lettered jobs, empty the dead-letter queue: the backend sends the transcoding
+jobs again by itself (`transcoding.jobs`), and organizers restart failed merges.
 
 Route them to people in Alertmanager. Each pod also logs to stdout: ship them with your cluster's
 log collector (Loki, Elastic, your cloud's).

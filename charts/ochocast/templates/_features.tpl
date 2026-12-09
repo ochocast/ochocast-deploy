@@ -48,12 +48,45 @@ IfNotPresent
 {{- end -}}
 {{- end -}}
 
+{{/* Dead-letter queue of a queue, for the relays' metrics: "<queue>-dead" in the bundled queue,
+     the URL given for an external one (empty: not watched).
+     usage: include "ochocast.queue.deadLetterUrl" (dict "root" . "queue" "transcode") */}}
+{{- define "ochocast.queue.deadLetterUrl" -}}
+{{- if include "ochocast.queue.bundled" .root -}}
+{{- printf "%s-dead" (include "ochocast.queue.url" .) -}}
+{{- else if eq .queue "merge" -}}
+{{- .root.Values.transcoding.queue.external.mergeDeadLetterQueueUrl -}}
+{{- else -}}
+{{- .root.Values.transcoding.queue.external.transcodeDeadLetterQueueUrl -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Secret and keys holding the queue's access key pair. */}}
 {{- define "ochocast.queue.secretName" -}}
 {{- if include "ochocast.queue.bundled" . -}}
 {{- include "ochocast.transcoding.secretName" . -}}
 {{- else -}}
 {{- .Values.transcoding.queue.external.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Deliveries of one message before the queue moves it to its dead-letter queue. */}}
+{{- define "ochocast.queue.maxReceiveCount" -}}
+{{- if eq .Values.transcoding.queue.mode "external" -}}
+{{- int .Values.transcoding.queue.external.maxReceiveCount -}}
+{{- else -}}
+{{- int .Values.transcoding.queue.bundled.maxReceiveCount -}}
+{{- end -}}
+{{- end -}}
+
+{{/* TRANSCODING_REDISPATCH_AFTER_SECONDS: past the longest the queue keeps trying one message
+     (maxReceiveCount deliveries, each hidden for the visibility timeout), plus one more timeout. */}}
+{{- define "ochocast.jobs.redispatchAfter" -}}
+{{- $j := .Values.transcoding.jobs -}}
+{{- if $j.redispatchAfterSeconds -}}
+{{- int $j.redispatchAfterSeconds -}}
+{{- else -}}
+{{- mul (add1 (int (include "ochocast.queue.maxReceiveCount" .))) (int .Values.transcoding.queue.visibilityTimeoutSeconds) -}}
 {{- end -}}
 {{- end -}}
 
@@ -102,9 +135,20 @@ IfNotPresent
       name: {{ include "ochocast.queue.secretName" . }}
       key: secretKey
 {{ include "ochocast.transcoding.secretsEnv" . }}
+# Paced on the queue (_checkConfig.tpl): a message the queue still holds is never sent twice.
+- name: TRANSCODING_LEASE_SECONDS
+  value: {{ .Values.transcoding.jobs.leaseSeconds | int | quote }}
+- name: TRANSCODING_MAX_ATTEMPTS
+  value: {{ .Values.transcoding.jobs.maxAttempts | int | quote }}
+- name: TRANSCODING_REDISPATCH_AFTER_SECONDS
+  value: {{ include "ochocast.jobs.redispatchAfter" . | quote }}
 {{- if include "ochocast.merge.enabled" . }}
 - name: RECORDING_MERGE_QUEUE_URL
   value: {{ include "ochocast.queue.url" (dict "root" . "queue" "merge") | quote }}
+- name: RECORDING_MERGE_LEASE_SECONDS
+  value: {{ .Values.transcoding.jobs.leaseSeconds | int | quote }}
+- name: RECORDING_MERGE_MAX_ATTEMPTS
+  value: {{ .Values.transcoding.jobs.mergeMaxAttempts | default (include "ochocast.queue.maxReceiveCount" .) | int | quote }}
 {{- end }}
 {{- else }}
 - name: TRANSCODING_QUEUE_PROVIDER

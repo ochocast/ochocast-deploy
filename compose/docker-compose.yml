@@ -140,6 +140,31 @@ services:
       postgres:
         condition: service_healthy
 
+  # The application's administrators: the addresses in ADMIN_EMAILS get the role within 5 minutes
+  # of their first sign-in (postgres/admins.sql, the chart's admins.sql). It never demotes anyone.
+  admins:
+    image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ochocast
+      PGDATABASE: ochocast
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          [ -z "$$ADMIN_EMAILS" ] || psql -X -tA -v ON_ERROR_STOP=1 -v emails="$$ADMIN_EMAILS" -f /admins.sql \
+            || echo "admins FAILED" >&2
+          sleep 300
+        done
+    volumes:
+      - ./postgres/admins.sql:/admins.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
     restart: unless-stopped

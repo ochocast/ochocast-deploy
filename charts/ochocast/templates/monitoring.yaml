@@ -51,6 +51,29 @@ spec:
           name: {{ include "ochocast.sfuControl.secretName" . }}
           key: token
 {{- end }}
+{{- if .Values.transcoding.enabled }}
+---
+# The queue relay next to each FFmpeg worker (files/queue-relay.py): messages relayed, errors, and the
+# depths of the job queues and their dead-letter queues.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $full }}-queue-relay
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge] }
+  podMetricsEndpoints:
+    - port: relay-metrics
+      path: /metrics
+      interval: {{ $m.serviceMonitor.interval }}
+{{- end }}
 {{- end }}
 {{- if $m.prometheusRule.enabled }}
 ---
@@ -116,5 +139,28 @@ spec:
           annotations:
             summary: "Ochocast live streaming runs at its maximum number of SFU workers"
             description: "New lives and viewers share busy workers. Raise sfu.kubernetes.autoscaling.maxReplicas (and open the UDP ports it needs)."
+        {{- end }}
+        {{- if .Values.transcoding.enabled }}
+        # From the queue relays' metrics (PodMonitor <release>-queue-relay, metrics.serviceMonitor.enabled).
+        - alert: OchocastJobsDeadLettered
+          expr: max by (queue) (ochocast_queue_messages{namespace="{{ $ns }}", pod=~"{{ $full }}-ffmpeg-.*", kind="dead_letter"}) > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Ochocast {{ "{{ $labels.queue }}" }} jobs failed for good ({{ "{{ $value }}" }} in the dead-letter queue)"
+            description: "Jobs were given to the workers maxReceiveCount times without success. Read the worker and relay logs (kubectl -n {{ $ns }} logs deploy/{{ $full }}-ffmpeg-transcode --all-containers), fix the cause, then empty the dead-letter queue: the backend sends the transcoding jobs again itself (docs/operations.md)."
+        - alert: OchocastQueueRelayErrors
+          expr: sum by (pod, queue) (increase(ochocast_relay_errors_total{namespace="{{ $ns }}", pod=~"{{ $full }}-ffmpeg-.*", stage=~"receive|acknowledge"}[15m])) > 3
+          labels: { severity: warning }
+          annotations:
+            summary: "Ochocast queue relay {{ "{{ $labels.pod }}" }} cannot use the {{ "{{ $labels.queue }}" }} queue"
+            description: "More than 3 failed receive or acknowledge calls in 15 minutes: the queue is down, unreachable or refuses the relay's key. kubectl -n {{ $ns }} logs {{ "{{ $labels.pod }}" }} -c relay."
+        - alert: OchocastQueueDepthUnknown
+          expr: max by (pod, queue) (ochocast_queue_up{namespace="{{ $ns }}", pod=~"{{ $full }}-ffmpeg-.*"}) == 0
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            summary: "Ochocast cannot read the depth of the {{ "{{ $labels.queue }}" }} queue"
+            description: "GetQueueAttributes fails, so failed jobs would go unnoticed. Give the queue key that permission, or check the dead-letter queue URLs (transcoding.queue.external)."
         {{- end }}
 {{- end }}

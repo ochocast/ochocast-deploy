@@ -308,6 +308,27 @@ affinity:
 {{- end }}
 {{- end -}}
 
+{{/* TURN relay of the SFU workers (sfu.turn): pods with sfu.mode=kubernetes, the control plane
+     (copied to worker VMs) with sfu.mode=scaleway. */}}
+{{- define "ochocast.sfuTurn.env" -}}
+{{- with .Values.sfu.turn }}
+{{- if .urls }}
+- name: TURN_SERVER
+  value: {{ join "," .urls | quote }}
+- name: TURN_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ .existingSecret }}
+      key: {{ .usernameKey }}
+- name: TURN_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .existingSecret }}
+      key: {{ .passwordKey }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* Control plane URL for the backend: inside the cluster when the release runs it. */}}
 {{- define "ochocast.sfuInternalUrl" -}}
 {{- if has .Values.sfu.mode (list "scaleway" "kubernetes") -}}

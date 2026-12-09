@@ -45,6 +45,14 @@
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
 {{- fail "sfu.mode=external needs sfu.external.url" -}}
 {{- end -}}
+{{- if $v.sfu.turn.urls -}}
+{{- if not (has $v.sfu.mode (list "kubernetes" "scaleway")) -}}
+{{- fail "sfu.turn needs sfu.mode kubernetes or scaleway (the release runs the workers); with sfu.mode=external, give TURN_SERVER, TURN_USERNAME and TURN_PASSWORD to your SFU workers" -}}
+{{- end -}}
+{{- if not $v.sfu.turn.existingSecret -}}
+{{- fail "sfu.turn.urls needs sfu.turn.existingSecret: a Secret with the TURN user and password (keys sfu.turn.usernameKey and passwordKey)" -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $v.sfu.mode "scaleway" -}}
 {{- $s := $v.sfu.scaleway -}}
 {{- if or (not $s.host) (not $s.credentialsSecret) (not $s.workerSecurityGroupId) (not $s.managedTag) -}}
@@ -82,8 +90,10 @@
 {{- fail "sfu.mode=external needs sfu.controlToken.existingSecret: a Secret with your control plane's SFU_CONTROL_TOKEN under \"token\"" -}}
 {{- end -}}
 {{- if $v.transcoding.enabled -}}
-{{- if and (not $v.ingress.tls.enabled) (not $v.transcoding.backendUrl) -}}
-{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend only sends jobs with an https PUBLIC_API_URL, and workers only send results over HTTPS (or set transcoding.backendUrl to an https URL)" -}}
+{{- /* PUBLIC_API_URL (HLS playlist URLs for browsers) follows the ingress scheme: the backend
+     refuses to start with a queue unless it is https, whatever URL the workers report to. */ -}}
+{{- if not $v.ingress.tls.enabled -}}
+{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend refuses to start with a queue unless its public URL (PUBLIC_API_URL, built from the ingress scheme) is https; transcoding.backendUrl only changes where workers send results" -}}
 {{- end -}}
 {{- if and $v.transcoding.backendUrl (not (hasPrefix "https://" $v.transcoding.backendUrl)) -}}
 {{- fail "transcoding.backendUrl must be an https URL ending in /api" -}}
@@ -102,6 +112,21 @@
 {{- if and $v.transcoding.merge.enabled (not $e.mergeQueueUrl) -}}
 {{- fail "transcoding.merge.enabled with an external queue needs transcoding.queue.external.mergeQueueUrl (or set transcoding.merge.enabled=false)" -}}
 {{- end -}}
+{{- end -}}
+{{- $j := $v.transcoding.jobs -}}
+{{- $visibility := int $v.transcoding.queue.visibilityTimeoutSeconds -}}
+{{- $receives := int (include "ochocast.queue.maxReceiveCount" .) -}}
+{{- if lt (int $j.leaseSeconds) 3330 -}}
+{{- fail "transcoding.jobs.leaseSeconds must be at least 3330: workers refuse a lease shorter than their deadline (TRANSCODING_JOB_TIMEOUT_MS, up to 3300 s) plus 30 s" -}}
+{{- end -}}
+{{- if lt $visibility (add (int $j.leaseSeconds) 60) -}}
+{{- fail (printf "transcoding.queue.visibilityTimeoutSeconds (%d) must be at least transcoding.jobs.leaseSeconds + 60 (%d): a message seen again before the lease ends is dropped as already running" $visibility (add (int $j.leaseSeconds) 60)) -}}
+{{- end -}}
+{{- if le (int (include "ochocast.jobs.redispatchAfter" .)) (mul $receives $visibility) -}}
+{{- fail (printf "transcoding.jobs.redispatchAfterSeconds must be above maxReceiveCount x visibilityTimeoutSeconds (%d s): the queue may still deliver the job, and sending it again duplicates it" (mul $receives $visibility)) -}}
+{{- end -}}
+{{- if and $v.transcoding.merge.enabled (gt (int $j.mergeMaxAttempts) $receives) -}}
+{{- fail (printf "transcoding.jobs.mergeMaxAttempts must be at most the queue's maxReceiveCount (%d): merges are never sent again, their message reaches the dead-letter queue first" $receives) -}}
 {{- end -}}
 {{- end -}}
 {{- if $v.transcription.enabled -}}

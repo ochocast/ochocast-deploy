@@ -25,4 +25,5 @@ The chart itself (`oci://ghcr.io/ochocast/charts/ochocast`) is signed the same w
 `.github/workflows/release.yml`, from the release tag: its identity ends in `@refs/tags/v<version>`.
 
 An image is signed, and gets its commit tag, only after both platforms pass the vulnerability gate.
-Tags named `candidate-*` are builds that may have failed it: do not deploy them.
+Each image passes or fails on its own; `contract-<N>` moves only when all seven passed and the
+end-to-end test too. Tags named `candidate-*` are builds that may have failed it: do not deploy them.

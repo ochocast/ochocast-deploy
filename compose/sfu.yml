@@ -40,6 +40,10 @@ services:
       ICE_UDP_PORT_MIN: ${SFU_UDP_PORT_MIN:-50000}
       ICE_UDP_PORT_MAX: ${SFU_UDP_PORT_MAX:-50100}
       STUN_SERVERS: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+      # Optional TURN relay (.env): offered to OBS and used for the worker's relay candidates.
+      TURN_SERVER: ${TURN_SERVER:-}
+      TURN_USERNAME: ${TURN_USERNAME:-}
+      TURN_PASSWORD: ${TURN_PASSWORD:-}
       # Tells the backend when a live starts and stops, so armed tracks are recorded.
       BACKEND_URL: ${SFU_BACKEND_URL:-http://backend:8080}
       SFU_WEBHOOK_SECRET: ${SFU_WEBHOOK_SECRET}

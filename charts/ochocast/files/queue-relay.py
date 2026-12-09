@@ -11,6 +11,10 @@ would:
 - anything else, or no answer: the message comes back after RETRY_DELAY_SECONDS, and the queue
   moves it to its dead-letter queue after its maximum receive count.
 
+With METRICS_PORT, it serves Prometheus metrics on /metrics: what it did with each message, its
+errors, and the depth of the queue and of its dead-letter queue (DEAD_LETTER_QUEUE_URL), read with
+GetQueueAttributes at most every METRICS_REFRESH_SECONDS, only when scraped.
+
 Standard library only. Settings come from the environment (see the chart's ffmpeg-workers.yaml).
 """
 import datetime
@@ -22,11 +26,13 @@ import os
 import signal
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s queue-relay %(levelname)s %(message)s")
 log = logging.getLogger()
@@ -49,10 +55,16 @@ WORKER_URL = setting("WORKER_URL", "http://127.0.0.1:8080/")
 VISIBILITY_TIMEOUT = int(setting("VISIBILITY_TIMEOUT_SECONDS", "3900"))
 RETRY_DELAY = int(setting("RETRY_DELAY_SECONDS", "60"))
 WAIT = int(setting("RECEIVE_WAIT_SECONDS", "20"))
+DEAD_LETTER_QUEUE_URL = os.environ.get("DEAD_LETTER_QUEUE_URL", "")
+METRICS_PORT = int(os.environ.get("METRICS_PORT") or 0)
+METRICS_REFRESH = int(setting("METRICS_REFRESH_SECONDS", "30"))
 
-target = urllib.parse.urlsplit(QUEUE_URL)
-if target.scheme != "https" and target.hostname not in ("localhost", "127.0.0.1"):
-    sys.exit("queue-relay: QUEUE_URL must be https")
+for url in filter(None, (QUEUE_URL, DEAD_LETTER_QUEUE_URL)):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" and parts.hostname not in ("localhost", "127.0.0.1"):
+        sys.exit("queue-relay: QUEUE_URL and DEAD_LETTER_QUEUE_URL must be https")
+# The metrics' "queue" label: the queue's name, last part of its URL.
+QUEUE_NAME = urllib.parse.urlsplit(QUEUE_URL).path.rstrip("/").rsplit("/", 1)[-1]
 
 tls = ssl.create_default_context()
 # A private CA for the queue's certificate (the bundled queue's, or your own), on top of the public ones.
@@ -76,9 +88,10 @@ def sign(key, message):
     return hmac.new(key, message.encode(), hashlib.sha256).digest()
 
 
-def sqs(action, timeout, **params):
+def sqs(action, timeout, queue_url=QUEUE_URL, **params):
     """One SQS query API call, signed with AWS Signature Version 4 (service "sqs")."""
-    body = urllib.parse.urlencode({"Action": action, "QueueUrl": QUEUE_URL, **params, "Version": "2012-11-05"})
+    target = urllib.parse.urlsplit(queue_url)
+    body = urllib.parse.urlencode({"Action": action, "QueueUrl": queue_url, **params, "Version": "2012-11-05"})
     now = datetime.datetime.now(datetime.timezone.utc)
     amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
     payload_hash = hashlib.sha256(body.encode()).hexdigest()
@@ -104,7 +117,7 @@ def sqs(action, timeout, **params):
     headers["authorization"] = (
         f"AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/{scope}, SignedHeaders={signed}, Signature={signature}"
     )
-    request = urllib.request.Request(QUEUE_URL, data=body.encode(), headers=headers, method="POST")
+    request = urllib.request.Request(queue_url, data=body.encode(), headers=headers, method="POST")
     with urllib.request.urlopen(request, timeout=timeout, context=tls) as response:
         return response.read()
 
@@ -148,8 +161,101 @@ def worker_ready():
         return False
 
 
+class Metrics:
+    """Counters of this relay, and the queue depths read on demand (Prometheus text format)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.messages = {"done": 0, "refused": 0, "retried": 0}
+        self.errors = {"receive": 0, "acknowledge": 0, "attributes": 0}
+        self.depths, self.read_at, self.queue_up = {}, 0.0, 0
+
+    def count(self, table, key):
+        with self.lock:
+            getattr(self, table)[key] += 1
+
+    def refresh(self):
+        """Reads the depths of both queues when the last reading is older than METRICS_REFRESH."""
+        with self.lock:
+            if time.monotonic() - self.read_at < METRICS_REFRESH:
+                return
+            self.read_at = time.monotonic()
+        depths, ok = {}, 1
+        for kind, url in (("main", QUEUE_URL), ("dead_letter", DEAD_LETTER_QUEUE_URL)):
+            if not url:
+                continue
+            try:
+                root = ET.fromstring(sqs("GetQueueAttributes", 10, url, **{
+                    "AttributeName.1": "ApproximateNumberOfMessages",
+                    "AttributeName.2": "ApproximateNumberOfMessagesNotVisible"}))
+                values = {}
+                for attribute in root.iter():
+                    if attribute.tag.endswith("Attribute"):
+                        values[field(attribute, "Name").text] = int(field(attribute, "Value").text)
+                depths[kind] = (values.get("ApproximateNumberOfMessages", 0),
+                                values.get("ApproximateNumberOfMessagesNotVisible", 0))
+            except Exception as error:
+                ok = 0
+                self.count("errors", "attributes")
+                log.warning("could not read the depth of %s: %s", url, error)
+        with self.lock:
+            self.depths, self.queue_up = depths, ok
+
+    def text(self):
+        self.refresh()
+        q = QUEUE_NAME
+        with self.lock:
+            lines = [
+                "# HELP ochocast_relay_messages_total Messages handled by this relay, by outcome.",
+                "# TYPE ochocast_relay_messages_total counter",
+                *(f'ochocast_relay_messages_total{{queue="{q}",result="{k}"}} {v}' for k, v in self.messages.items()),
+                "# HELP ochocast_relay_errors_total Failed queue calls: receive, acknowledge (delete or retry), attributes (depths).",
+                "# TYPE ochocast_relay_errors_total counter",
+                *(f'ochocast_relay_errors_total{{queue="{q}",stage="{k}"}} {v}' for k, v in self.errors.items()),
+                "# HELP ochocast_queue_up 1 when the last reading of the queue depths succeeded.",
+                "# TYPE ochocast_queue_up gauge",
+                f'ochocast_queue_up{{queue="{q}"}} {self.queue_up}',
+                "# HELP ochocast_queue_messages Messages waiting (ApproximateNumberOfMessages), in the queue or its dead-letter queue.",
+                "# TYPE ochocast_queue_messages gauge",
+                *(f'ochocast_queue_messages{{queue="{q}",kind="{k}"}} {v[0]}' for k, v in self.depths.items()),
+                "# HELP ochocast_queue_messages_in_flight Messages given to a worker and not yet deleted (ApproximateNumberOfMessagesNotVisible).",
+                "# TYPE ochocast_queue_messages_in_flight gauge",
+                *(f'ochocast_queue_messages_in_flight{{queue="{q}",kind="{k}"}} {v[1]}' for k, v in self.depths.items()),
+            ]
+        return "\n".join(lines) + "\n"
+
+
+metrics = Metrics()
+
+
+class MetricsHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?")[0] != "/metrics":
+            self.send_response(404)
+            self.end_headers()
+            return
+        data = metrics.text().encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+def serve_metrics():
+    server = ThreadingHTTPServer(("0.0.0.0", METRICS_PORT), MetricsHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log.info("metrics on :%s/metrics", METRICS_PORT)
+
+
 def main():
     log.info("relaying %s to %s", QUEUE_URL, WORKER_URL)
+    if METRICS_PORT:
+        serve_metrics()
     while not stopping and not worker_ready():
         time.sleep(2)
     failures = 0
@@ -159,6 +265,7 @@ def main():
             failures = 0
         except Exception as error:  # the queue is down or refuses us: back off, never crash-loop
             failures += 1
+            metrics.count("errors", "receive")
             log.error("receive failed: %s", error)
             time.sleep(min(60, 2 ** failures))
             continue
@@ -169,14 +276,18 @@ def main():
         try:
             if status is not None and 200 <= status < 300:
                 sqs("DeleteMessage", 30, ReceiptHandle=handle)
+                metrics.count("messages", "done")
                 log.info("message %s done", message_id)
             elif status is not None and 400 <= status < 500:
                 sqs("DeleteMessage", 30, ReceiptHandle=handle)
+                metrics.count("messages", "refused")
                 log.error("message %s refused by the worker (HTTP %s): deleted", message_id, status)
             else:
                 sqs("ChangeMessageVisibility", 30, ReceiptHandle=handle, VisibilityTimeout=str(RETRY_DELAY))
+                metrics.count("messages", "retried")
                 log.warning("message %s failed (HTTP %s): retried in %ss", message_id, status, RETRY_DELAY)
         except Exception as error:
+            metrics.count("errors", "acknowledge")
             log.error("could not acknowledge message %s: %s", message_id, error)
     log.info("stopped")
 

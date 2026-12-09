@@ -119,7 +119,9 @@ helm test ochocast -n ochocast
 
 The chart refuses to render with a clear message when something required is missing. Self
 sign-up is off: create the first accounts in the Keycloak admin console (`helm status` prints how
-to reach it). Upgrades: [`docs/upgrading.md`](docs/upgrading.md).
+to reach it). The application's administrators (site configuration, deleting any video) are the
+e-mail addresses in `admins` (`--set 'admins={you@example.org}'`; Compose: `ADMIN_EMAILS`): each
+gets the role within 5 minutes of its first sign-in. Upgrades: [`docs/upgrading.md`](docs/upgrading.md).
 
 ## Quick start (on-premises, with autoscaling)
 

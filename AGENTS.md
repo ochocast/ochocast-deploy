@@ -88,11 +88,15 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
 5. **Storage**: an S3-compatible service (endpoint, region, access key in a Secret, 4 or 5 bucket
    names), or SeaweedFS in the cluster [`infra/onprem` does it].
 6. **Login**: bundled Keycloak [default], or their identity provider (OIDC issuer URL, two clients).
+   The e-mail addresses of the application's administrators (`admins`, Compose `ADMIN_EMAILS`).
 7. **Live streaming**: none; worker pods in the cluster [`sfu.mode=kubernetes`, nodes with public
    IPs and an open UDP range]; worker VMs on Scaleway [`sfu.mode=scaleway`]; their own SFU.
    Recording lives [yes with live streaming]. A TURN relay if viewers sit behind strict firewalls.
-8. **Transcoding and subtitles** [yes]: the bundled queue [default], or their SQS queues (Scaleway
-   Queues, AWS SQS) for durable jobs. Subtitles need 2 to 4 GB of memory during the nightly batch.
+8. **Transcoding and subtitles** [yes on `infra/onprem` and Scaleway, whose values turn them on; the
+   chart alone has both off; Compose has neither]: on the chart set `transcoding.enabled: true` and
+   `transcription.enabled: true` (both need `ingress.tls.enabled: true`). Then the bundled queue
+   [default], or their SQS queues (Scaleway Queues, AWS SQS) for durable jobs. Subtitles need 2 to
+   4 GB of memory during the nightly batch. Without them, videos play as uploaded.
 9. **How changes are applied**: `helm` by hand [default], or GitOps (Argo CD, `infra/scaleway/gitops`).
 10. **Images**: the public ones this repository publishes [default], or their own registry (then
     they build, [`docs/operations.md`](docs/operations.md#building-your-own)).
@@ -140,7 +144,21 @@ Ask for them when you reach them, with the exact command or page:
 
 ## 5. Install
 
-Follow the chosen path's README. For the chart:
+Follow the chosen path's README. For the chart, the values file carries the answers of section 1;
+the chart's defaults leave transcoding and subtitles off, so if the person said yes to item 8 it
+must contain:
+
+```yaml
+ingress:
+  tls:
+    enabled: true
+transcoding:
+  enabled: true      # bundled queue unless transcoding.queue.mode=external
+transcription:
+  enabled: true      # nightly subtitles; needs transcoding and an https objectStorage.endpoint
+```
+
+Then:
 
 ```bash
 kubectl create namespace ochocast
@@ -158,6 +176,10 @@ Report each item as passed or failed, with what you saw:
 
 1. `helm test` passes (or `infra/onprem/smoke.sh`, or `tests/compose.sh` for Compose).
 2. A user signs in (create one in the Keycloak admin console; `helm status` says how to reach it).
+   Ask the person for the administrators' e-mail addresses and set `admins` (Compose:
+   `ADMIN_EMAILS`, on-premises: `ADMIN_EMAILS=... infra/onprem/deploy.sh`): within 5 minutes of
+   signing in, that user also sees the site's administration (the last job of the CronJob
+   `<release>-admins` logs `<e-mail> is now an administrator`).
 3. A video uploaded from the site plays back. With transcoding: its status reaches `ready` and it
    has renditions (`kubectl logs deploy/ochocast-ffmpeg-transcode -c worker`).
 4. Live streaming: a WHIP publish (OBS or `ffmpeg`, the URL is on the track's settings page) is

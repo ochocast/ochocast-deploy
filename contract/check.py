@@ -51,8 +51,9 @@ PATTERNS = {
     ".ts": [
         r"process\.env\.([A-Z][A-Z0-9_]+)",
         r"process\.env\[\s*['\"]([A-Z][A-Z0-9_]+)['\"]\s*\]",
-        # Names checked through a helper or a list: required('X'), QUEUE_SETTINGS = ['X', ...].
-        r"\b(?:required|requiredEnv|optional|env|readEnv|getEnv|positiveInt|intEnv|numberEnv)\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]",
+        # Nest's ConfigService: config.get<number>('X'), configService.getOrThrow('X').
+        r"(?i:\w*(?:config|cfg)\w*)\s*\.\s*get(?:OrThrow)?\s*(?:<[^()]*?>)?\s*\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]",
+        r"\.getOrThrow\s*(?:<[^()]*?>)?\s*\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]",
     ],
     ".go": [
         r"\bos\.(?:Getenv|LookupEnv)\(\s*\"([A-Z][A-Z0-9_]+)\"",
@@ -65,6 +66,20 @@ PATTERNS = {
     ],
     ".sh": [r"\$\{?(REACT_APP_[A-Z0-9_]+)"],
 }
+# Names read through a helper: required('X'), positiveInteger('X', 7200), envBool("X")... Any call
+# whose first argument is an UPPER_CASE string, when a word of the function's name (camelCase or
+# snake_case) says it reads a setting: env, int, integer, number, bool, required, optional,
+# setting, config (and their plurals or longer forms: environment, boolean, settings...). Whole
+# words, so Println("DONE") or endpoint('X') are not settings.
+HELPER_CALL = re.compile(r"\b([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>)?\s*\(\s*['\"`]([A-Z][A-Z0-9_]+)['\"`]")
+HELPER_WORD = re.compile(r"^(?:env|envs|environment|int|ints|integer|integers|num|number|numbers|"
+                         r"bool|boolean|required|optional|setting|settings|config|configs|configuration)$")
+HELPER_EXTS = (".ts", ".go")
+
+
+def reads_setting(function):
+    words = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", function)
+    return any(HELPER_WORD.match(word.lower()) for word in words)
 # String lists of setting names the code then reads with process.env[name].
 TS_NAME_LIST = re.compile(r"(?:const|let)\s+[A-Z_]*(?:SETTINGS|VARS|ENV|NAMES)[A-Z_]*\s*=\s*\[([^\]]*)\]", re.S)
 
@@ -83,22 +98,32 @@ def files(app, roots, exts):
                     yield full
 
 
+def names_in(text, ext):
+    """{setting name: offset of its first read} in one source file."""
+    names = {}
+    for pattern in PATTERNS[ext]:
+        for match in re.finditer(pattern, text):
+            names.setdefault(match.group(1), match.start())
+    if ext in HELPER_EXTS:
+        for match in HELPER_CALL.finditer(text):
+            if reads_setting(match.group(1)):
+                names.setdefault(match.group(2), match.start())
+    if ext == ".ts":
+        for match in TS_NAME_LIST.finditer(text):
+            for name in re.findall(r"['\"]([A-Z][A-Z0-9_]+)['\"]", match.group(1)):
+                names.setdefault(name, match.start())
+    return names
+
+
 def settings(app):
     found = {}
     for component, (roots, exts) in COMPONENTS.items():
         names = {}
         for path in files(app, roots, exts):
             text = open(path, encoding="utf-8", errors="replace").read()
-            ext = os.path.splitext(path)[1]
-            for pattern in PATTERNS[ext]:
-                for match in re.finditer(pattern, text):
-                    line = text.count("\n", 0, match.start()) + 1
-                    names.setdefault(match.group(1), f"{os.path.relpath(path, app)}:{line}")
-            if ext == ".ts":
-                for match in TS_NAME_LIST.finditer(text):
-                    for name in re.findall(r"['\"]([A-Z][A-Z0-9_]+)['\"]", match.group(1)):
-                        line = text.count("\n", 0, match.start()) + 1
-                        names.setdefault(name, f"{os.path.relpath(path, app)}:{line}")
+            for name, offset in names_in(text, os.path.splitext(path)[1]).items():
+                line = text.count("\n", 0, offset) + 1
+                names.setdefault(name, f"{os.path.relpath(path, app)}:{line}")
         found[component] = names
     return found
 
