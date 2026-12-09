@@ -18,3 +18,6 @@ sealed-secrets-key*.yaml
 compose/backups/
 # Remote state settings (backend.hcl.example is the template)
 infra/scaleway/backend.hcl
+
+# What AI agents ran (infra/agent/guard.py)
+.agent-audit.jsonl
