@@ -83,4 +83,5 @@ hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 | `env.example`, `gen-secrets.sh` | settings and random passwords |
 | `keycloak/ochocast-realm.json` | realm with the `ochocast` (browser) and `nest-back` (API) clients |
 | `postgres/init-keycloak-db.sh` | creates Keycloak's database on first start |
-| `backend/db-bootstrap.sh` | builds the schema of an empty database (see `../docs/known-issues.md`) |
+| `backend/db-bootstrap.sh`, `db-replay.js` | build an empty database with the application's migrations (see `../docs/known-issues.md`) |
+| `backend/db-search-schema.js`, `db-repair.js` | add what only migrations create to a database an older version built from the entities |

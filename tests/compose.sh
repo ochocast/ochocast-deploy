@@ -25,6 +25,9 @@ for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do dc logs backend 2>&1 | contains 
 dc logs backend 2>&1 | contains "successfully started" && ok "backend started" || { bad "backend never started"; dc logs --tail 30 backend; exit 1; }
 [ "$(dc ps -a --status exited --format '{{.Service}}:{{.ExitCode}}' | grep -c ':[1-9]')" = 0 ] \
   && ok "init jobs (db-bootstrap, s3-init) exited 0" || bad "an init job failed"
+dc logs db-bootstrap 2>&1 | contains "running the application's migrations" \
+  && [ "$(dc exec -T postgres psql -U ochocast -d ochocast -Atc 'select worker_requested from transcription_runtime where id = 1' 2>&1)" = f ] \
+  && ok "schema built by the application's migrations (transcription_runtime and its row)" || bad "database not built by the migrations"
 
 echo "[public site]"
 for _ in $(seq "${BACKEND_WAIT_TRIES:-60}"); do
