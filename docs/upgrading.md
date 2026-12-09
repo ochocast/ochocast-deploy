@@ -24,6 +24,32 @@ and serves before an old one stops. SFU workers being replaced drain: they finis
 Rolling back: `helm rollback` restores the previous manifests but not the database. If the new
 version migrated the schema, restore the backup taken in step 2 instead (operations, "Backups").
 
+## From chart 0.5 to 0.6
+
+0.6 makes every feature work from an empty database and on every path (chart, Compose, on-premises,
+the Scaleway reference). The default image tag stays `contract-1`.
+
+| Your release | Add to its values |
+|---|---|
+| `transcoding.queue.mode: external` | `transcoding.queue.external.maxReceiveCount` = your queues' redrive policy (5 if made by `infra/scaleway/queues`). The chart now sets the backend's job pacing (`transcoding.jobs`) and refuses values that would send a job twice |
+| `transcoding.enabled` with `ingress.tls.enabled: false` | refused now, even with an https `transcoding.backendUrl`: the backend's public URL must be https (known issues) |
+| live viewers behind strict firewalls | `sfu.turn` (URLs and a Secret), in both SFU modes |
+| first administrator | `admins: [e-mail, ...]`: promoted within 5 minutes of their first sign-in, never demoted |
+| `metrics.serviceMonitor` / `prometheusRule` with transcoding | nothing: the relays expose queue depths on port 9100 and three alerts watch them. External queues: give the dead-letter queue URLs to be alerted on failed jobs |
+
+Other changes you will see:
+
+- An empty database is now built by the application's own migrations, as production was, instead of
+  from the entities with every migration marked as applied. Installs made from an empty database
+  with an older chart miss what only migrations create: the content search tables, the
+  `transcription_runtime` table (nightly subtitles) and some indexes. `db-migrate` creates them at
+  the next rollout (`db-search-schema.js`, `db-repair.js`), and logs each one; nothing else changes.
+  Then rebuild the search index once (operations, "Transcoding and subtitles").
+- The Scaleway reference (`infra/scaleway`): worker nodes become `DEV1-XL` with 100 GB volumes, and a
+  `queues/` module creates the Scaleway Queues. On a cluster already applied, the new worker type and
+  volume size **replace the worker nodes**: drain and replace them one at a time, or keep your
+  current values in `terraform.tfvars` and add a node pool for the media workers.
+
 ## From chart 0.4 to 0.5
 
 0.5 stops pinning an application commit. The default image tag is `contract-1`, the newest build of
@@ -41,12 +67,6 @@ not removed.
 
 Other changes you will see:
 
-- An empty database is now built by the application's own migrations, as production was, instead of
-  from the entities with every migration marked as applied. Installs made from an empty database
-  with an older chart miss what only migrations create: the content search tables, the
-  `transcription_runtime` table (nightly subtitles) and some indexes. `db-migrate` creates them at
-  the next rollout (`db-search-schema.js`, `db-repair.js`), and logs each one; nothing else changes.
-  Then rebuild the search index once (operations, "Transcoding and subtitles").
 - With `transcoding.enabled`, new uploads are transcoded; videos uploaded before stay as they were.
   Merging recording segments works.
 - `image.pullPolicy` defaults to empty: `Always` for `contract-*` tags, `IfNotPresent` for the others.

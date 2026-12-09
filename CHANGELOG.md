@@ -2,6 +2,46 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
+## 0.6.0
+
+Every feature of the application works from an empty database, on every path: the chart, Compose,
+on-premises and the Scaleway reference. `appVersion` stays `contract-1`. Upgrade notes:
+[`docs/upgrading.md`](docs/upgrading.md#from-chart-05-to-06).
+
+Fresh installs
+- An empty database is built by replaying the application's migrations (`files/db-replay.js`), each
+  recorded as `migration:run` records it, two known out-of-order ones moved after the migration they
+  depend on (`RUN_AFTER`). Before, the schema came from the entities and every object only a migration
+  creates was missing: nightly subtitles crashed on the missing `transcription_runtime` table, and
+  some indexes were absent. Tables and columns the entities declare but no migration creates (the
+  video tags join table) are added after the replay; other differences are logged.
+- Installs made the old way are repaired at the next rollout (`files/db-repair.js`), data untouched.
+- `tests/bootstrap.sh` checks every object any migration creates (read from the image) exists.
+
+Every feature everywhere
+- Compose: `media.yml` add-on with the queue, transcoding and merge workers, relays and the Whisper
+  worker, over HTTPS (Caddy's internal CA on localhost, Let's Encrypt on a server).
+- Scaleway reference: `infra/scaleway/queues` (Scaleway Queues with dead-letter queues, send-only and
+  receive-only keys); both GitOps environments run transcoding, merges and subtitles with an internal
+  certificate from cert-manager; worker nodes sized for the media workers (`DEV1-XL`, 100 GB);
+  optional DNS records.
+- `sfu.turn`: a TURN relay for the SFU in both modes, and in Compose.
+- `admins`: e-mail addresses promoted to administrator after their first sign-in (chart, Compose,
+  on-premises).
+
+Jobs
+- The backend's job pacing is set by the chart and checked against the queue: a job still waiting in
+  the queue is no longer sent twice (the application's default re-sent it after 2 h, the queue keeps
+  a message up to 5 x 65 min).
+- The relays expose queue and dead-letter queue depths for Prometheus; alerts on failed jobs.
+- `transcoding.enabled` without ingress TLS is refused (the backend crashed at start).
+
+Images and contract
+- `images.yml` builds each platform on its own runner (no emulation), downloads the vulnerability
+  database once with fallbacks, and publishes each image that passes its scan; `contract-1` still
+  moves only when all seven pass and the end-to-end test does.
+- `contract/check.py` finds settings read through any helper call or `ConfigService`.
+
 ## 0.5.0
 
 Follows the application instead of pinning it, and runs every feature of the application on any
