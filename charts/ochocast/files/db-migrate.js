@@ -1,7 +1,8 @@
 // Runs before every backend pod starts (init container "db-migrate"), under a PostgreSQL
 // advisory lock: when several pods start at once, one migrates and the others wait, then find
-// nothing left to do. Steps: the empty-database bootstrap (db-bootstrap.sh), the pending
-// migrations, then the content search schema if the bootstrap skipped it (db-search-schema.js).
+// nothing left to do. Steps: the empty-database bootstrap (db-bootstrap.sh, which runs
+// db-replay.js), the pending migrations, then what an older bootstrap skipped
+// (db-search-schema.js, db-repair.js).
 // The backend itself then starts without migrating (container command).
 const { createRequire } = require('module');
 const { execFileSync } = require('child_process');
@@ -31,8 +32,10 @@ const run = (cmd, args) =>
       '-d',
       'dist/config/typeorm.config.js',
     ]);
-    // Objects only migrations create, which the empty-database bootstrap skipped (content search).
+    // Objects only migrations create, missing on databases an older bootstrap built from the
+    // entities: the content search schema, then the rest.
     run('node', ['/scripts/db-search-schema.js']);
+    run('node', ['/scripts/db-repair.js']);
     console.log('db-migrate: database up to date');
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [LOCK_ID]);

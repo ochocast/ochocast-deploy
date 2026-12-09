@@ -59,8 +59,8 @@ reject wrong types and missing combinations before anything is applied.
 ## Notes
 
 - Migrations run in the backend's `db-migrate` init container, once per rollout, under a database
-  lock (`files/db-migrate.js`). On an empty database it first builds the schema the migration
-  history cannot replay (`files/db-bootstrap.sh`).
+  lock (`files/db-migrate.js`). On an empty database it first runs the migration history in an
+  order that works from zero (`files/db-bootstrap.sh`, `files/db-replay.js`).
 - Generated secrets (database passwords, Keycloak's client secret and admin password, the SFU control
   token, the recording and webhook secrets) are created once and kept (`helm.sh/resource-policy: keep`). Under Argo CD
   or `helm template`, set the matching `existingSecret`: a generated value would change on every render.

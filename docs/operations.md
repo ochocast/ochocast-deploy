@@ -154,14 +154,24 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 
 ## First start and upgrades
 
-- On an **empty database**, the backend's `db-migrate` step creates the schema from the code and
-  marks every migration as applied (see known issues). It skips that step afterwards. It then creates
-  the content search tables, which are not part of that schema, if they are missing.
+- On an **empty database**, the backend's `db-migrate` step runs the application's migrations, each
+  in its own transaction and recorded as TypeORM records them, so the schema is the one production
+  has. Two migrations run right after the one they depend on instead of in timestamp order (known
+  issues; the list is `RUN_AFTER` in `files/db-replay.js`). Then it creates the tables and columns
+  the entities use that no migration creates (known issues), and logs the other differences with the
+  entities without changing them. If a migration fails, or a listed one no longer exists, the start
+  stops with its name: nothing else builds the schema. It skips that step afterwards.
+- A database first started by an older version of this template (schema built from the entities,
+  migrations marked as applied) gets what only migrations create, once, at its next start:
+  `db-search-schema.js` and `db-repair.js` log each object they add. Rows that break a unique index
+  it adds are kept and reported (`db-repair: WARNING`), and the index is not created.
 - Content search needs the PostgreSQL extension `unaccent`. The application's user creates it when it
   owns the database, or has `CREATE` on it (PostgreSQL 13 or later, with the contrib modules). If not,
-  the first start stops with `db-search-schema: permission denied to create extension "unaccent"`: run
-  `CREATE EXTENSION unaccent` as an administrator **in the application's database**, and the next start
-  finishes (Kubernetes retries by itself). Compose is not concerned: its user is a superuser.
+  the first start stops with `permission denied to create extension "unaccent"` (from
+  `db-replay: migration AddContentSearch... failed` on an empty database, from `db-search-schema` on one
+  an older version built): run `CREATE EXTENSION unaccent` as an administrator **in the application's
+  database**, and the next start finishes (Kubernetes retries by itself). Compose is not concerned: its
+  user is a superuser.
 - On **every rollout**, `db-migrate` applies pending migrations before the new backend pods start,
   under a PostgreSQL advisory lock: with several replicas, one migrates and the others wait.
 - Upgrade with `helm upgrade --reset-then-reuse-values` ([upgrading](upgrading.md)).
@@ -172,9 +182,10 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   `db-migrate` logs `db-bootstrap: refusing to initialise this database`. Building the schema over
   existing tables could destroy data. Restore the `migrations` table from a backup, or use an empty
   database. Any error while checking stops the same way, and the next start tries again.
-- A first start killed halfway leaves the table `ochocast_bootstrap`: the next start finishes the
-  schema and removes it. If any other table holds rows by then (a restore, for example), or cannot be
-  read, it is refused the same way.
+- A first start killed halfway leaves the table `ochocast_bootstrap`: the next start runs the
+  migrations not recorded yet, in the same order, and removes it. If no migration is recorded and any
+  other table holds rows by then (a restore, for example), or cannot be read, it is refused the same
+  way.
 
 ## Moving existing data
 

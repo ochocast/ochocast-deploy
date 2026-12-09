@@ -21,7 +21,7 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "backend") | nindent 8 }}
       annotations:
-        checksum/scripts: {{ printf "%s%s%s" (.Files.Get "files/db-bootstrap.sh") (.Files.Get "files/db-migrate.js") (.Files.Get "files/db-search-schema.js") | sha256sum }}
+        checksum/scripts: {{ printf "%s%s%s%s%s" (.Files.Get "files/db-bootstrap.sh") (.Files.Get "files/db-migrate.js") (.Files.Get "files/db-replay.js") (.Files.Get "files/db-repair.js") (.Files.Get "files/db-search-schema.js") | sha256sum }}
     spec:
       {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
       {{- with .Values.image.pullSecrets }}
@@ -29,7 +29,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       # Migrations run here, once per rollout, under a database lock (files/db-migrate.js). On an empty
-      # database it first builds the schema the migration history cannot replay (files/db-bootstrap.sh).
+      # database it first replays the migration history in an order that works (files/db-bootstrap.sh).
       initContainers:
         {{- if include "ochocast.internalTLS.needed" . }}
         {{- include "ochocast.trustBundle.initContainer" . | nindent 8 }}
@@ -180,6 +180,10 @@ data:
     {{- .Files.Get "files/db-bootstrap.sh" | nindent 4 }}
   db-migrate.js: |
     {{- .Files.Get "files/db-migrate.js" | nindent 4 }}
+  db-replay.js: |
+    {{- .Files.Get "files/db-replay.js" | nindent 4 }}
+  db-repair.js: |
+    {{- .Files.Get "files/db-repair.js" | nindent 4 }}
   db-search-schema.js: |
     {{- .Files.Get "files/db-search-schema.js" | nindent 4 }}
 {{- if .Values.backend.autoscaling.enabled }}
