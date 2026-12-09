@@ -79,7 +79,8 @@ to `backend.hcl`, and run every `tofu init` below as
    secret and its `admin` password come from two Secrets you seal in step 8
    (`ochocast-oidc`, `ochocast-keycloak`). To use one Keycloak for both environments instead, set
    `oidc.mode: external` and import `compose/keycloak/ochocast-realm.json` there.
-8. **Secrets.** Under Argo CD the chart generates no Secret: seal each one into
+8. **Secrets** (a person runs this step, not an AI agent: [`AGENTS.md`](../../AGENTS.md#rules),
+   rule 4). Under Argo CD the chart generates no Secret: seal each one into
    `gitops/environments/<env>/sealed/` (their keys: [`docs/operations.md`](../../docs/operations.md#secrets)).
    The values go from the Terraform outputs (or `openssl`) through `kubeseal` without touching the
    disk; only the encrypted files are committed. From the repository root, with `KUBECONFIG` set,
