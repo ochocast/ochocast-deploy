@@ -201,6 +201,7 @@ new_db base
 bootstrap base
 [ "$status" = 0 ] && grep -q "running the application's migrations" <<<"$out" && grep -q 'db-replay: done' <<<"$out" \
   && ok "schema built by the application's migrations" || bad "bootstrap of an empty database (status $status): $(tail -3 <<<"$out")"
+grep -E 'db-replay: (from the entities|[0-9]+ difference)' <<<"$out" | sed 's/^/  info  /'
 n=$(recorded base)
 [ "${n:-0}" -gt 0 ] 2>/dev/null && ok "$n migrations recorded as applied" || bad "no migration recorded: $n"
 [ "$(admin base "select to_regclass('ochocast_bootstrap') is null")" = t ] && ok "no in-progress marker left" || bad "marker left behind"
@@ -337,9 +338,14 @@ schema fresh >"$tmp/fresh2.sql"
 [ "$status" = 0 ] && grep -q 'already initialised' <<<"$out" && grep -q 'db-repair: nothing to repair' <<<"$out" \
   && cmp -s "$tmp/fresh.sql" "$tmp/fresh2.sql" && ok "the next start changes nothing" || bad "second chart start ($(why fresh))"
 # Not a failure: how far the entities are from the schema the migrations build (production's).
+# Every table and column the entities use exists: what schema:sync would still do changes no more
+# than types, defaults and the names of indexes and constraints (listed, not a failure).
 typeorm fresh schema:log
-echo "  info  schema:log on the migrations' schema: $(grep -cE '^(ALTER|CREATE|DROP|COMMENT)' <<<"$out") statement(s) to match the entities"
-grep -E '^(ALTER|CREATE|DROP|COMMENT)' <<<"$out" | head -40 | sed 's/^/          /'
+statements=$(grep -E '^\s*(ALTER|CREATE|DROP|COMMENT)' <<<"$out")
+echo "  info  schema:log after the replay: $(grep -c . <<<"$statements") statement(s)"
+sed 's/^/          /' <<<"$statements" | cut -c1-200 | head -40
+[ "$status" = 0 ] && ! grep -qE '^\s*CREATE TABLE|^\s*ALTER TABLE "[^"]+" ADD "' <<<"$statements" \
+  && ok "every table and column of the entities exists" || bad "tables or columns of the entities missing: $(grep -E 'CREATE TABLE|ADD "' <<<"$statements" | head -3)"
 
 echo "[database built by the previous bootstrap: entities, migrations recorded without running them]"
 new_db legacy

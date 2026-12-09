@@ -157,9 +157,10 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 - On an **empty database**, the backend's `db-migrate` step runs the application's migrations, each
   in its own transaction and recorded as TypeORM records them, so the schema is the one production
   has. Two migrations run right after the one they depend on instead of in timestamp order (known
-  issues; the list is `RUN_AFTER` in `files/db-replay.js`). If a migration fails, or a listed one no
-  longer exists, the start stops with its name: nothing else builds the schema. It skips that step
-  afterwards.
+  issues; the list is `RUN_AFTER` in `files/db-replay.js`). Then it creates the tables and columns
+  the entities use that no migration creates (known issues), and logs the other differences with the
+  entities without changing them. If a migration fails, or a listed one no longer exists, the start
+  stops with its name: nothing else builds the schema. It skips that step afterwards.
 - A database first started by an older version of this template (schema built from the entities,
   migrations marked as applied) gets what only migrations create, once, at its next start:
   `db-search-schema.js` and `db-repair.js` log each object they add. Rows that break a unique index

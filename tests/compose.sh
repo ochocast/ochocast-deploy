@@ -69,7 +69,7 @@ make_test_video
 upload_video "$tmp/t.mp4" smoke && ok "video uploaded in parts straight to S3" || bad "video upload failed"
 [ "$(dc exec -T postgres psql -U ochocast -d ochocast -Atc "select transcoding_status from video_entity where id='$vid'" 2>/dev/null | tr -d '[:space:]')" = ready ] \
   && ok "video ready without transcoding" || bad "video not ready"
-video_plays && ok "video plays from S3 as uploaded" || bad "video download differs or fails"
+video_plays && ok "video plays from S3 as uploaded" || { bad "video download differs or fails"; dc logs --tail 15 backend 2>&1 | grep -iE 'error|exception' | tail -5; }
 cors=$(curl_ -i -X OPTIONS "http://s3.$host/media/x" -H "Origin: $base" -H 'Access-Control-Request-Method: PUT' | tr -d '\r')
 grep -qx "Access-Control-Allow-Origin: $base" <<<"$cors" && grep -qx 'Access-Control-Expose-Headers: ETag' <<<"$cors" \
   && ok "S3 lets the site's pages upload (CORS, ETag exposed)" || bad "S3 CORS missing for browser uploads"
