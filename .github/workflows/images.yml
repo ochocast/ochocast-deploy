@@ -9,7 +9,8 @@ name: images
 #    kept as the run's "trivy-<name>" artifact and sent to code scanning when available), then, on
 #    this repository's main only, signs the scanned digest with Sigstore (keyless) and tags it
 #    ghcr.io/<this repository>/<name>:sha-<12 characters of the commit>, kept for pinning and rollback.
-# 3. e2e: installs the chart with those images on a k3d cluster (tests/k3d.sh).
+# 3. e2e: installs the chart with those images on a k3d cluster (tests/k3d.sh), then checks
+#    transcoding, merging and subtitles over HTTPS on another one (tests/media.sh).
 # 4. promote: moves "contract-<N>", the chart's default tag (appVersion), to those images.
 # Runs every hour (it stops after the contract check when contract-<N> already is the application's
 # newest commit), when the chart or the contract change here, or by hand for any application ref.
@@ -24,7 +25,7 @@ on:
     - cron: "17 * * * *"
   push:
     branches: [main]
-    paths: [charts/**, contract/**, tests/k3d.sh, .github/workflows/images.yml]
+    paths: [charts/**, contract/**, tests/k3d.sh, tests/media.sh, tests/lib.sh, .github/workflows/images.yml]
   workflow_dispatch:
     inputs:
       ref:
@@ -266,12 +267,15 @@ jobs:
           sudo chmod +x /usr/local/bin/k3d
       # The published images of this commit, imported into the cluster (works while packages are private).
       - run: |
-          for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu; do
+          for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript; do
             docker pull -q "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}"
             name=$i; case $i in ochocast-*) ;; *) name=ochocast-$i ;; esac
             docker tag "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}" "$name:local"
           done
       - run: LOCAL_IMAGES=1 tests/k3d.sh
+      # Transcoding, merging and subtitles over HTTPS with the same images (tests/media.sh).
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
+      - run: LOCAL_IMAGES=1 tests/media.sh
 
   promote:
     needs: [contract, e2e]
