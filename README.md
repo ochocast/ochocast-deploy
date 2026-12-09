@@ -95,6 +95,9 @@ docker compose down -v     # delete everything (accounts, videos) to start from 
 ```
 
 Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up -d --build`.
+Transcoding, merges of recorded lives and subtitles are another, over HTTPS even on your computer
+(Caddy's own CA, which you trust once): `docker compose -f docker-compose.yml -f media.yml up -d --build`
+([`compose/README.md`](compose/README.md#transcoding-merges-and-subtitles)). Both can be combined.
 To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
 The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
 `tests/compose.sh` and the CI run them against the application's `main`, which is checked against
@@ -200,6 +203,12 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   configurations); `tests/scripts.sh` runs the queue relay against a fake SQS over the chart's
   generated TLS (delete on 2xx/4xx, retry on 5xx, SigV4) and the worker controller against a fake
   Kubernetes API. Not yet run end to end in a cluster (known issues).
+- **Transcoding and subtitles on Compose, on 2026-12-09** (`tests/media-compose.sh`, `media.yml`,
+  against the application's `main`, in CI `media-compose-e2e`): over HTTPS with Caddy's internal
+  CA, a French speech video uploaded in 3 parts is transcoded (3 HLS renditions served through the
+  API), the subtitle batch runs Whisper `tiny` and the WebVTT is served with its cues; internal
+  services only over HTTPS on unpublished ports, every media container non-root, read-only, without
+  capabilities. Merging is not run (no live recorded with the add-on).
 - **Infrastructure contract (0.5), on 2026-12-03:** `contract/check.py` passes against the
   application's `main`; it fails on an unknown setting, image or extension.
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
@@ -212,8 +221,8 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 
 Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
 app's migration history cannot build an empty database (the template works around it), transcoding
-and subtitles run in the chart and on-premises but not on Compose and have not run end to end in a
-test cluster yet, the on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker
+and subtitles run end to end on Compose (`media.yml`) but have not run end to end in a test
+cluster yet, the on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker
 pods elsewhere, `sfu.mode=kubernetes`), and the Scaleway cluster and platform modules have not been
 applied on a real account since 0.3.
 
@@ -236,6 +245,7 @@ tests/compose.sh     End-to-end test: Compose from empty, register, token, API c
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
 tests/images.sh      Anyone can pull the seven default images for appVersion (needs curl, jq)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
+tests/media-compose.sh  Compose with media.yml over HTTPS: upload in parts, HLS renditions played, subtitles made (needs docker, jq)
 tests/bootstrap.sh   Empty-database bootstrap on a real PostgreSQL: a used database is never synchronised (needs docker)
 tests/backup.sh      Failures injected into the backup commands of the chart and Compose (needs helm, docker, python3)
 infra/**/tests/      Terraform tests with mocked providers (OpenTofu 1.8+): `tofu init && tofu test` in the module

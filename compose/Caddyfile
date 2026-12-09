@@ -1,5 +1,8 @@
 {
 	email {$ACME_EMAIL}
+	# Caddy's internal CA (https on *.localhost, the media add-on's internal services) is trusted by
+	# the containers that need it (media.yml), not installed in this container's system store.
+	skip_install_trust
 }
 
 {$OCHOCAST_SCHEME}://{$OCHOCAST_HOST} {
@@ -42,3 +45,4 @@
 }
 
 import /etc/caddy/sites/*.caddy
+import /etc/caddy/media/*.caddy

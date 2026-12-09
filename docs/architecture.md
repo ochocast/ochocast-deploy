@@ -12,9 +12,9 @@
 | SFU control plane | Creates rooms, routes streamers (WHIP) and viewers to a worker. On Scaleway it can also create and delete worker VMs on demand. | `sfuServer/Dockerfile.controlplane` | workers |
 | SFU worker | Relays WebRTC media (Pion). Registers itself with the control plane. | `sfuServer/Dockerfile.sfu` | public IP, open UDP range |
 | coturn | Relays media for viewers behind restrictive networks. Optional. | Ubuntu package | public IP, UDP 3478 and a relay range |
-| FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles) and merge the segments of a recording. Two Deployments of the same image (`FFMPEG_WORKER_MODE` transcode or merge), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
-| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and one key pair (or one for the backend, one for the relays) |
-| Transcription worker | Whisper (faster-whisper) behind an HTTP API: the backend sends it audio URLs in a nightly batch and stores subtitles. Scaled from 0 to 1 pod for the batch by a small controller (`worker-control.py`), so it costs nothing in between. Chart `transcription.enabled`. | `ffmpegServer/Dockerfile.transcript` (target `cpu`) | S3 over HTTPS, a volume for the model, 2 to 4 GB of memory |
+| FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles) and merge the segments of a recording. Two Deployments of the same image (`FFMPEG_WORKER_MODE` transcode or merge), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`, `compose/media.yml`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
+| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). Compose: ElasticMQ behind Caddy. | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and one key pair (or one for the backend, one for the relays) |
+| Transcription worker | Whisper (faster-whisper) behind an HTTP API: the backend sends it audio URLs in a nightly batch and stores subtitles. Scaled from 0 to 1 pod for the batch by a small controller (`worker-control.py`), so it costs nothing in between. Chart `transcription.enabled`; always on with `compose/media.yml`. | `ffmpegServer/Dockerfile.transcript` (target `cpu`) | S3 over HTTPS, a volume for the model, 2 to 4 GB of memory |
 | live recorder | Records the lives of armed tracks to MP4 and uploads each one to the backend as a segment for the organizer. Optional: `compose/sfu.yml`, chart `recorder.enabled`. One shared recorder, or one on each worker VM with `sfu.mode=scaleway`. | `liveRecoder/Dockerfile` | the SFU (WebRTC viewer), the backend (`RECORDING_SHARED_SECRET`), a disk |
 
 ## Traffic
@@ -71,6 +71,12 @@ the subtitles, and stops the worker. A CronJob stops it if the backend died duri
 Internal calls (backend to queue, relays to queue, backend to the transcription worker and its
 controller) use HTTPS with the release's internal CA (`internalTLS`): the application refuses plain
 HTTP for them in production.
+
+On Compose (`compose/media.yml`) the same components run on one machine. Caddy serves the queue and
+the transcription worker over HTTPS with its own internal CA (`tls internal`, on ports the machine
+does not publish); a one-shot container copies that CA's root certificate, not its key, to a volume
+the backend, the workers and the relays trust. The transcription worker is always on: the start and
+stop URLs answer to the control token without doing anything.
 
 ## Settings each component reads
 

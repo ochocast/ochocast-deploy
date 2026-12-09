@@ -1,5 +1,6 @@
 # Ochocast on one machine. Start with:  ./gen-secrets.sh && docker compose up -d --build
 # Live streaming is an add-on:          docker compose -f docker-compose.yml -f sfu.yml up -d --build
+# Transcoding and subtitles too:        docker compose -f docker-compose.yml -f media.yml up -d --build
 name: ochocast
 
 services:
@@ -64,7 +65,7 @@ services:
       STOCK_BRANDING_BUCKET: branding
       CONTROL_PLANE_URL: ${OCHOCAST_SFU_URL:-}
       # Browsers upload videos in parts straight to S3. SeaweedFS does not return per-part SHA-256
-      # checksums, so the backend checks the parts by ETag. No transcoding: videos play as uploaded.
+      # checksums, so the backend checks the parts by ETag. Without media.yml, videos play as uploaded.
       UPLOAD_CHECKSUM_MODE: etag
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]

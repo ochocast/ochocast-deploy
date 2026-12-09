@@ -42,6 +42,16 @@ for f in db-bootstrap.sh db-replay.js db-repair.js db-search-schema.js; do
   grep -q "  $f: |" <<<"$out" && ok "the chart ships $f" || bad "$f missing from the chart's db-scripts"
 done
 cmp -s files/ochocast-realm.json ../../compose/keycloak/ochocast-realm.json && ok "chart and compose import the same realm" || bad "ochocast-realm.json copies differ"
+cmp -s files/queue-relay.py ../../compose/media/queue-relay.py && ok "chart and compose (media.yml) use the same queue-relay.py" || bad "queue-relay.py copies differ"
+# Compose's queue keeps the chart's settings, and its backend waits longer than the queue may still deliver.
+bq=$(helm template t . -f examples/values-onprem.yaml | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /elasticmq/')
+receives=$(sed -n 's/^ *maxReceiveCount = \([0-9]*\)$/\1/p' <<<"$bq" | head -1)
+visibility=$(sed -n 's/^ *defaultVisibilityTimeout = \([0-9]*\) seconds$/\1/p' <<<"$bq" | head -1)
+[ -n "$receives" ] && [ -n "$visibility" ] \
+  && [ "$(grep -c "maxReceiveCount = $receives$" ../../compose/media/elasticmq.conf)" = 2 ] \
+  && [ "$(grep -c "defaultVisibilityTimeout = $visibility seconds" ../../compose/media/elasticmq.conf)" = 2 ] \
+  && [ "$(sed -n 's/^ *TRANSCODING_REDISPATCH_AFTER_SECONDS: "\([0-9]*\)"$/\1/p' ../../compose/media.yml)" -gt $((receives * visibility)) ] \
+  && ok "compose queue settings match the chart; redispatch after the last delivery" || bad "compose queue settings differ from the chart"
 
 echo "[bundled Keycloak and recorder]"
 out=$(helm template t . -f examples/values-minimal.yaml)
