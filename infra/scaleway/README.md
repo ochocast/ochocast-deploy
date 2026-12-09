@@ -137,8 +137,9 @@ to `backend.hcl`, and run every `tofu init` below as
 
 Then check each feature as in [`AGENTS.md`](../../AGENTS.md#6-prove-it-works), section 6: the
 transcoding workers' logs are `kubectl -n <env> logs deploy/ochocast-<env>-ffmpeg-transcode -c relay`,
-and a subtitle batch starts at once with
-`kubectl -n <env> scale deploy/ochocast-<env>-transcript --replicas=1`.
+and a subtitle batch runs only on `transcription.schedule`: to run one now, set a schedule a few
+minutes ahead in the environment's values, then set it back (scaling the worker by hand runs no
+batch, [operations](../../docs/operations.md#transcoding-and-subtitles)).
 
 ## Sizing
 

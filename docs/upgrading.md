@@ -45,6 +45,10 @@ Other changes you will see:
   `transcription_runtime` table (nightly subtitles) and some indexes. `db-migrate` creates them at
   the next rollout (`db-search-schema.js`, `db-repair.js`), and logs each one; nothing else changes.
   Then rebuild the search index once (operations, "Transcoding and subtitles").
+- With `transcription.enabled`, the subtitle worker becomes a StatefulSet: the upgrade removes the
+  old Deployment and its model volume claim, and the model downloads once more at the next batch.
+  Under Argo CD, `ignoreDifferences` on the worker now names `kind: StatefulSet`
+  (`infra/scaleway/gitops/applications.yaml`).
 - The Scaleway reference (`infra/scaleway`): worker nodes become `DEV1-XL` with 100 GB volumes, and a
   `queues/` module creates the Scaleway Queues. On a cluster already applied, the new worker type and
   volume size **replace the worker nodes**: drain and replace them one at a time, or keep your

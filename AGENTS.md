@@ -184,8 +184,10 @@ Report each item as passed or failed, with what you saw:
    has renditions (`kubectl logs deploy/ochocast-ffmpeg-transcode -c worker`).
 4. Live streaming: a WHIP publish (OBS or `ffmpeg`, the URL is on the track's settings page) is
    seen by a browser viewer. With recording: the armed track's segment appears after the live.
-5. Subtitles: start the batch once (`kubectl -n ochocast scale deploy/ochocast-transcript --replicas=1`
-   then wait, or wait for the night), and check the video's subtitles; the worker is back to 0 after.
+5. Subtitles: run the batch once (`helm upgrade ... --reset-then-reuse-values --set-string
+   transcription.schedule='*/5 * * * *'`, then the same with your schedule back, or wait for the
+   night), and check the video's subtitles; the worker is back to 0 after. Scaling the worker by
+   hand runs no batch ([`docs/operations.md`](docs/operations.md#transcoding-and-subtitles)).
 6. `networkPolicy.enabled: true` (with an enforcing CNI) and every check above still passes.
 
 ## 7. Stop and ask when

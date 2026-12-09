@@ -131,6 +131,42 @@ jobs:
           docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
       - run: LOCAL_IMAGES=1 tests/k3d.sh
 
+  # Transcoding, merging and subtitles over HTTPS (test CA), from an empty cluster and database.
+  media-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: main
+          path: ochocast-src
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - run: |
+          sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
+          sudo chmod +x /usr/local/bin/k3d
+      # The spoken test video; Whisper must hear words.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
+      # Seven images and their copies in the cluster: make room.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      # Built from the application's main, in parallel, so the job does not depend on published images.
+      - run: |
+          build() { docker build -q "$@" >/dev/null || { echo "::error::docker build $*"; return 1; }; }
+          build -t ochocast-frontend:local ochocast-src/frontend &
+          build -t ochocast-backend:local ochocast-src/backend &
+          build -t ochocast-live-recorder:local ochocast-src/liveRecoder &
+          build -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer &
+          build -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer &
+          build -t ochocast-ffmpeg-worker:local ochocast-src/ffmpegServer &
+          build -t ochocast-transcript:local --target cpu -f ochocast-src/ffmpegServer/Dockerfile.transcript ochocast-src/ffmpegServer &
+          failed=0
+          for p in $(jobs -p); do wait "$p" || failed=1; done
+          exit $failed
+      - run: LOCAL_IMAGES=1 tests/media.sh
+
   secrets:
     runs-on: ubuntu-latest
     steps:

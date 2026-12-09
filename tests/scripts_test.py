@@ -2,7 +2,7 @@
 
 - files/queue-relay.py: takes jobs from an SQS query API over HTTPS, posts them to a worker, then
   deletes the message (200, 4xx) or makes it visible again soon (5xx, no answer).
-- files/worker-control.py: checks the token and scales a Deployment through the Kubernetes API.
+- files/worker-control.py: checks the token and scales a StatefulSet through the Kubernetes API.
 
 usage: tests/scripts.sh (renders the chart for the certificate, then runs this file)
 Needs Python 3.11+ only. TLS_DIR holds ca.crt, tls.crt and tls.key from the rendered chart.
@@ -223,7 +223,7 @@ class WorkerControl(unittest.TestCase):
             port = s.getsockname()[1]
         token = "t" * 40
         env = script_env(
-            tmp, WORKER_CONTROL_TOKEN=token, NAMESPACE="ns", DEPLOYMENT=f"{RELEASE}-transcript",
+            tmp, WORKER_CONTROL_TOKEN=token, NAMESPACE="ns", STATEFULSET=f"{RELEASE}-transcript",
             KUBERNETES_SERVICE_HOST=f"{RELEASE}-transcript-control", KUBERNETES_SERVICE_PORT=str(api.server_address[1]),
             SERVICEACCOUNT_DIR=sa, PORT=str(port), TLS_CERT=f"{TLS}/tls.crt", TLS_KEY=f"{TLS}/tls.key")
         control = subprocess.Popen([sys.executable, "-u", f"{FILES}/worker-control.py"], env=env,
@@ -258,7 +258,7 @@ class WorkerControl(unittest.TestCase):
             api.shutdown()
         self.assertEqual(len(FakeKubernetes.patches), 2)
         path, auth, ctype, body = FakeKubernetes.patches[0]
-        self.assertEqual(path, f"/apis/apps/v1/namespaces/ns/deployments/{RELEASE}-transcript/scale")
+        self.assertEqual(path, f"/apis/apps/v1/namespaces/ns/statefulsets/{RELEASE}-transcript/scale")
         self.assertEqual(auth, "Bearer sa-token")
         self.assertEqual(ctype, "application/merge-patch+json")
         self.assertEqual(body, {"spec": {"replicas": 1}})

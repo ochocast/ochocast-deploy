@@ -164,10 +164,12 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   external queue, set `transcoding.queue.external.maxReceiveCount` to its redrive policy's. A
   backlog longer than that delay still gets one extra message per job: the worker that receives
   the second one finds the job done or running and drops it.
-- Run a subtitle batch now instead of waiting for the night: start the worker
-  (`kubectl scale deploy/<release>-transcript --replicas=1`), or change
-  `transcription.schedule`. The backend stops it after the batch; the recovery job stops it if the
-  backend died meanwhile.
+- Run a subtitle batch now instead of waiting for the night: the backend only runs it on
+  `transcription.schedule`, so set a schedule a few minutes ahead (`tests/media.sh` uses every
+  minute, `--set-string transcription.schedule='* * * * *'`), then set it back. The backend starts
+  the worker, stops it after the batch, and the recovery job stops it if the backend died
+  meanwhile. Scaling the worker by hand (`kubectl scale`) runs no batch, and nothing stops it
+  afterwards: they only stop a worker the backend started.
 - With Argo CD, the worker's replica count changes between 0 and 1 outside Git: add
   `ignoreDifferences` for it (`infra/scaleway/gitops/applications.yaml` does).
 - After restoring a database or moving data, rebuild the search index:

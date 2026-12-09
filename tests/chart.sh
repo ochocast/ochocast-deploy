@@ -259,9 +259,10 @@ for e in staging production; do
   out=$(helm template $r . -n $e -f $gitops/environments/$e/values.yaml 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
   grep -q '^kind: Secret$' <<<"$out" && bad "$e renders a Secret (Argo CD would change it on every sync)" || ok "$e renders no Secret: all come from ./sealed"
   missing=""
-  for w in ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
+  for w in ffmpeg-transcode ffmpeg-merge transcript-control; do
     [ -n "$(workload "$out" Deployment $r-$w)" ] || missing="$missing $w"
   done
+  [ -n "$(workload "$out" StatefulSet $r-transcript)" ] || missing="$missing transcript"
   [ -n "$(workload "$out" CronJob $r-transcript-recovery)" ] || missing="$missing transcript-recovery"
   [ -z "$missing" ] && ok "$e runs transcoding, merge and subtitles (workers, controller, recovery job)" || bad "$e lacks:$missing"
   [ -n "$(workload "$out" Deployment $r-queue)" ] && bad "$e runs the bundled queue" || ok "$e uses Scaleway Queues, no bundled queue"
@@ -273,16 +274,18 @@ for e in staging production; do
   grep -A3 'name: TRANSCODING_QUEUE_ACCESS_KEY' <<<"$be" | grep -q 'name: ochocast-queue$' \
     && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 2 ] \
     && ok "$e backend sends with its key, the two relays receive with theirs" || bad "$e queue keys"
-  n=0; for w in ffmpeg-transcode ffmpeg-merge transcript; do
-    grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" Deployment $r-$w)" && n=$((n+1))
+  n=0; for w in "Deployment ffmpeg-transcode" "Deployment ffmpeg-merge" "StatefulSet transcript"; do
+    set -- $w
+    grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" $1 $r-$2)" && n=$((n+1))
   done
   [ "$n" = 3 ] && ok "$e media workers pinned to the worker nodes" || bad "$e: $n of 3 media workers pinned to the worker nodes"
   # Names Argo CD and cert-manager are given must be the rendered ones.
   app=$(awk -v n="name: $r" 'BEGIN{RS="\n---\n"} $0 ~ "\n  " n "\n"' $gitops/applications.yaml)
   grep -q "releaseName: $r$" <<<"$app" && ok "$e Argo CD release name is $r" || bad "$e Argo CD release name"
   ign=$(sed -n 's/^      name: \(.*-transcript\)$/\1/p' <<<"$app")
-  [ -n "$ign" ] && grep -q '^  replicas: 0$' <<<"$(workload "$out" Deployment "$ign")" \
-    && ok "$e ignoreDifferences targets the rendered subtitle worker ($ign)" || bad "$e ignoreDifferences name '$ign' is not a rendered Deployment"
+  [ -n "$ign" ] && grep -q '^  replicas: 0$' <<<"$(workload "$out" StatefulSet "$ign")" \
+    && grep -q "kind: StatefulSet" <<<"$app" \
+    && ok "$e ignoreDifferences targets the rendered subtitle worker ($ign)" || bad "$e ignoreDifferences name '$ign' is not a rendered StatefulSet"
   cert=$gitops/environments/$e/sealed/internal-tls.yaml
   grep -q "secretName: $(sed -n 's/^  existingSecret: \(.*\)  #.*$/\1/p' <<<"$(sed -n '/^internalTLS:/,/^[a-z]/p' $gitops/environments/$e/values.yaml)")$" $cert \
     && ok "$e internal certificate written to internalTLS.existingSecret" || bad "$e internal certificate Secret name"
@@ -329,7 +332,13 @@ helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.exter
   && ok "re-dispatch delay follows the external queue's redrive policy" || bad "external maxReceiveCount ignored"
 grep -q 'name: trust-bundle' <<<"$be" && ok "backend trusts the internal CA" || bad "backend does not trust the internal CA"
 grep -q 'kind: Secret' <<<"$(workload "$out" Secret t-ochocast-internal-tls)" && ok "internal certificate generated" || bad "no internal certificate"
-[ "$(workload "$out" Deployment t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
+[ "$(workload "$out" StatefulSet t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
+# A claim with no pod never binds on WaitForFirstConsumer storage, and "helm install --wait" waits for it.
+grep -q 'volumeClaimTemplates:' <<<"$(workload "$out" StatefulSet t-ochocast-transcript)" && ! grep -q 'name: t-ochocast-transcript-models' <<<"$out" \
+  && ok "model cache claimed with the worker's first pod (no claim left unbound at 0 pods)" || bad "model cache claim without a pod"
+# ElasticMQ listens on loopback: its probe goes through the TLS sidecar.
+grep -A1 'readinessProbe:' <<<"$(workload "$out" Deployment t-ochocast-queue)" | grep -q 'port: 8443, scheme: HTTPS' \
+  && ok "bundled queue's readiness checked through its TLS sidecar" || bad "bundled queue probed on its loopback port"
 grep -A1 'name: TRANSCRIPT_ALLOWED_AUDIO_HOSTS' <<<"$out" | grep -q 'value: "s3.ochocast.192.0.2.10.nip.io"' \
   && ok "transcription worker only downloads from the S3 host" || bad "audio host allow-list"
 grep -q 'resourceNames: \["t-ochocast-transcript"\]\|- t-ochocast-transcript$' <<<"$(workload "$out" Role t-ochocast-transcript-control)" \

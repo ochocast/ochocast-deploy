@@ -35,6 +35,15 @@ Jobs
   a message up to 5 x 65 min).
 - The relays expose queue and dead-letter queue depths for Prometheus; alerts on failed jobs.
 - `transcoding.enabled` without ingress TLS is refused (the backend crashed at start).
+- The bundled queue becomes ready: its probe goes through its TLS sidecar (ElasticMQ listens only
+  inside its pod, so the relays found no endpoint).
+- The subtitle worker is a StatefulSet that creates its model volume with its first pod: with the
+  worker at 0 pods, `helm install --wait` never finished on storage that binds at first use (k3s,
+  most CSI drivers). Its controller scales `statefulsets/scale`.
+
+Tests
+- `tests/media.sh` (CI `media-e2e`, and `images.yml` before promotion): transcoding, merges,
+  subtitles and search over HTTPS from an empty database, with and without network policies.
 
 Images and contract
 - `images.yml` builds each platform on its own runner (no emulation), downloads the vulnerability

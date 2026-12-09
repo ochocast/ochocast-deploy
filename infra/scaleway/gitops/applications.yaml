@@ -49,7 +49,7 @@ spec:
   # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-production-transcript
       namespace: production
@@ -99,7 +99,7 @@ spec:
   # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-staging-transcript
       namespace: staging

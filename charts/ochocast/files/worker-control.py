@@ -3,10 +3,10 @@
 The backend runs subtitles in nightly batches. In production it insists on an "on-demand worker":
 before a batch it POSTs WORKER_START_URL, waits for the worker's /health, and POSTs WORKER_STOP_URL
 after it, both with "Authorization: Bearer <WORKER_CONTROL_TOKEN>". On Scaleway these are two
-serverless functions that power a VM on and off. Here they scale a Deployment of the release
+serverless functions that power a VM on and off. Here they scale a StatefulSet of the release
 between 0 and 1 pod through the Kubernetes API, so the worker uses no CPU or memory between batches.
 
-Its ServiceAccount may only read and change the scale of that one Deployment. HTTPS with the
+Its ServiceAccount may only read and change the scale of that one StatefulSet. HTTPS with the
 release's internal certificate (the backend refuses plain HTTP in production). Standard library only.
 """
 import hmac
@@ -26,12 +26,12 @@ TOKEN = os.environ.get("WORKER_CONTROL_TOKEN", "")
 if len(TOKEN) < 32:
     sys.exit("worker-control: WORKER_CONTROL_TOKEN must have at least 32 characters")
 NAMESPACE = os.environ["NAMESPACE"]
-DEPLOYMENT = os.environ["DEPLOYMENT"]
+STATEFULSET = os.environ["STATEFULSET"]
 # 1 keeps the worker always on: "stop" then leaves it running (transcription.worker.alwaysOn).
 IDLE_REPLICAS = int(os.environ.get("IDLE_REPLICAS", "0"))
 SA = os.environ.get("SERVICEACCOUNT_DIR", "/var/run/secrets/kubernetes.io/serviceaccount")
 API = "https://{}:{}".format(os.environ["KUBERNETES_SERVICE_HOST"], os.environ["KUBERNETES_SERVICE_PORT"])
-SCALE = f"{API}/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{DEPLOYMENT}/scale"
+SCALE = f"{API}/apis/apps/v1/namespaces/{NAMESPACE}/statefulsets/{STATEFULSET}/scale"
 api_tls = ssl.create_default_context(cafile=f"{SA}/ca.crt")
 
 
@@ -69,12 +69,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             replicas = scale(wanted)
         except urllib.error.HTTPError as error:
-            log.error("scaling %s to %s refused: HTTP %s", DEPLOYMENT, wanted, error.code)
+            log.error("scaling %s to %s refused: HTTP %s", STATEFULSET, wanted, error.code)
             return self.answer(502, {"error": f"Kubernetes API HTTP {error.code}"})
         except Exception as error:
-            log.error("scaling %s to %s failed: %s", DEPLOYMENT, wanted, error)
+            log.error("scaling %s to %s failed: %s", STATEFULSET, wanted, error)
             return self.answer(502, {"error": "Kubernetes API unreachable"})
-        log.info("%s: %s scaled to %s", self.path[1:], DEPLOYMENT, replicas)
+        log.info("%s: %s scaled to %s", self.path[1:], STATEFULSET, replicas)
         self.answer(200, {"replicas": replicas})
 
     def log_message(self, *_):
@@ -87,7 +87,7 @@ def main():
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(os.environ["TLS_CERT"], os.environ["TLS_KEY"])
     server.socket = tls.wrap_socket(server.socket, server_side=True)
-    log.info("controlling %s/%s on port %s", NAMESPACE, DEPLOYMENT, server.server_address[1])
+    log.info("controlling %s/%s on port %s", NAMESPACE, STATEFULSET, server.server_address[1])
     server.serve_forever()
 
 
