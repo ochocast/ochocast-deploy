@@ -75,9 +75,9 @@ spec:
           image: {{ $q.image | quote }}
           imagePullPolicy: IfNotPresent
           # ElasticMQ listens on the pod's loopback, which the kubelet cannot reach: ask it through
-          # the TLS sidecar, as the backend and the relays do.
+          # the TLS sidecar (port 8443: a port name only resolves in its own container).
           readinessProbe:
-            httpGet: { path: "/?Action=ListQueues", port: https, scheme: HTTPS }
+            httpGet: { path: "/?Action=ListQueues", port: 8443, scheme: HTTPS }
             periodSeconds: 10
           {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
           resources:

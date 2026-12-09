@@ -225,7 +225,7 @@ grep -q 'kind: Secret' <<<"$(workload "$out" Secret t-ochocast-internal-tls)" &&
 grep -q 'volumeClaimTemplates:' <<<"$(workload "$out" StatefulSet t-ochocast-transcript)" && ! grep -q 'name: t-ochocast-transcript-models' <<<"$out" \
   && ok "model cache claimed with the worker's first pod (no claim left unbound at 0 pods)" || bad "model cache claim without a pod"
 # ElasticMQ listens on loopback: its probe goes through the TLS sidecar.
-grep -A1 'readinessProbe:' <<<"$(workload "$out" Deployment t-ochocast-queue)" | grep -q 'port: https, scheme: HTTPS' \
+grep -A1 'readinessProbe:' <<<"$(workload "$out" Deployment t-ochocast-queue)" | grep -q 'port: 8443, scheme: HTTPS' \
   && ok "bundled queue's readiness checked through its TLS sidecar" || bad "bundled queue probed on its loopback port"
 grep -A1 'name: TRANSCRIPT_ALLOWED_AUDIO_HOSTS' <<<"$out" | grep -q 'value: "s3.ochocast.192.0.2.10.nip.io"' \
   && ok "transcription worker only downloads from the S3 host" || bad "audio host allow-list"
