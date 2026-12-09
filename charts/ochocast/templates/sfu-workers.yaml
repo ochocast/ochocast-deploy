@@ -86,6 +86,7 @@ spec:
             - name: STUN_SERVERS
               value: {{ . | quote }}
             {{- end }}
+            {{- include "ochocast.sfuTurn.env" . | nindent 12 }}
           readinessProbe:
             exec:
               command: ["sh", "-c", "wget -q -O /dev/null http://127.0.0.1:$((SIGNALLING_PORT + ${POD_NAME##*-}))/health"]

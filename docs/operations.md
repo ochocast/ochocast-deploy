@@ -76,6 +76,7 @@ you leave their `existingSecret` empty; set them yourself under Argo CD or `helm
 | `sfu-control-token` (generated unless `sfu.mode=external`) | `token` | `SFU_CONTROL_TOKEN`, shared by the control plane, its workers, the backend and the recorder (`sfu.controlToken.existingSecret`) |
 | `recording-shared-secret` (recording on; generated unless you run the recorder yourself) | `secret` | `RECORDING_SHARED_SECRET`, shared by the backend and the recorder, copied to each worker VM with `sfu.mode=scaleway` (`recorder.sharedSecret.existingSecret`) |
 | `sfu-webhook-secret` (recording on; generated unless `sfu.mode=external`) | `secret` | `SFU_WEBHOOK_SECRET`, shared by the backend and the SFU workers, copied to each worker VM with `sfu.mode=scaleway` (`sfu.webhookSecret.existingSecret`) |
+| TURN credentials (`sfu.turn.urls` set) | `username`, `password` | the TURN relay's user and password, given to the SFU workers (`sfu.turn.existingSecret`, keys `usernameKey`, `passwordKey`) |
 | redis URL (`redis.mode=external` only) | `url` | `redis://[:password@]host:6379` (`redis.external.existingSecret`) |
 | `<release>-transcoding` (transcoding on, generated) | `dispatchSecret`, `callbackSecret`, `accessKey`, `secretKey` | the two job secrets (32+ characters) shared by the backend and the FFmpeg workers, and the bundled queue's key pair (`transcoding.existingSecret`) |
 | `ochocast-queue` (`transcoding.queue.mode=external` only) | `accessKey`, `secretKey` | key pair of your SQS queues (`transcoding.queue.external.existingSecret`) |

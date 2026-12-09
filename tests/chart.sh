@@ -80,10 +80,18 @@ envs "$cp" | grep -E 'SFU_RECORDER_IMAGE_TAG|RECORDING_SHARED_SECRET|BACKEND_URL
 grep -q 'name: t-ochocast-recording$' <<<"$out" && grep -q 'name: t-ochocast-sfu-webhook$' <<<"$out" && ok "recording and webhook secrets generated" || bad "recording or webhook Secret missing"
 helm template t . -f examples/values-onprem.yaml --set sfu.kubernetes.backendUrl=http://t-ochocast-backend.ns.svc | grep -A1 'name: BACKEND_URL' | contains 'value: "http://t-ochocast-backend.ns.svc"' \
   && ok "the workers' backend URL can be set" || bad "sfu.kubernetes.backendUrl ignored"
+grep -q 'TURN_' <<<"$out" && bad "TURN settings without sfu.turn" || ok "no TURN relay unless asked"
+turn=(--set 'sfu.turn.urls={turn:turn.example.org:3478?transport=udp,turns:turn.example.org:5349}' --set sfu.turn.existingSecret=turn)
+worker=$(workload "$(helm template t . -f examples/values-onprem.yaml "${turn[@]}")" StatefulSet t-ochocast-sfu-worker)
+grep -A1 'name: TURN_SERVER' <<<"$worker" | grep -q 'value: "turn:turn.example.org:3478?transport=udp,turns:turn.example.org:5349"' \
+  && grep -A4 'name: TURN_PASSWORD' <<<"$worker" | grep -q 'key: password' && grep -A4 'name: TURN_USERNAME' <<<"$worker" | grep -q 'name: turn' \
+  && ok "SFU worker pods get the TURN relay (sfu.turn)" || bad "sfu.turn ignored in kubernetes mode"
 
 echo "[recording: a recorder on each worker, sfu.mode=scaleway]"
 out=$(helm template t . -f examples/values-scaleway.yaml)
 cp=$(workload "$out" Deployment t-ochocast-sfu-controlplane); be=$(workload "$out" Deployment t-ochocast-backend)
+envs "$(workload "$(helm template t . -f examples/values-scaleway.yaml "${turn[@]}")" Deployment t-ochocast-sfu-controlplane)" | grep -c '^TURN_' | grep -qx 3 \
+  && ok "the control plane copies sfu.turn to worker VMs" || bad "sfu.turn ignored in scaleway mode"
 for e in SFU_RECORDER_IMAGE_TAG SFU_RECORDER_PORT RECORDING_SHARED_SECRET SFU_WEBHOOK_SECRET BACKEND_URL; do
   envs "$cp" | grep -qx "$e" && ok "control plane has $e" || bad "control plane lacks $e"
 done
@@ -280,6 +288,9 @@ refuse "sfu.mode=kubernetes needs"     --set sfu.mode=kubernetes
 refuse "goes past port 65535"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.iceUdpPortMin=65500
 refuse "minReplicas is above"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.autoscaling.minReplicas=5
 refuse "does not match pattern"        --set ingress.publicPort=https
+refuse "sfu.turn needs sfu.mode kubernetes or scaleway" --set 'sfu.turn.urls={turn:t.example.org:3478}' --set sfu.turn.existingSecret=turn
+refuse "sfu.turn.urls needs sfu.turn.existingSecret" -f examples/values-onprem.yaml --set 'sfu.turn.urls={turn:t.example.org:3478}'
+refuse "does not match pattern"        -f examples/values-onprem.yaml --set 'sfu.turn.urls={t.example.org:3478}' --set sfu.turn.existingSecret=turn
 refuse "transcoding.enabled needs ingress.tls.enabled" --set transcoding.enabled=true --set ingress.tls.enabled=false
 refuse "transcoding.backendUrl must be an https URL" --set transcoding.enabled=true --set transcoding.backendUrl=http://backend/api
 refuse "transcoding.queue.mode"        -f examples/values-onprem.yaml --set transcoding.queue.mode=redis

@@ -45,6 +45,14 @@
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
 {{- fail "sfu.mode=external needs sfu.external.url" -}}
 {{- end -}}
+{{- if $v.sfu.turn.urls -}}
+{{- if not (has $v.sfu.mode (list "kubernetes" "scaleway")) -}}
+{{- fail "sfu.turn needs sfu.mode kubernetes or scaleway (the release runs the workers); with sfu.mode=external, give TURN_SERVER, TURN_USERNAME and TURN_PASSWORD to your SFU workers" -}}
+{{- end -}}
+{{- if not $v.sfu.turn.existingSecret -}}
+{{- fail "sfu.turn.urls needs sfu.turn.existingSecret: a Secret with the TURN user and password (keys sfu.turn.usernameKey and passwordKey)" -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $v.sfu.mode "scaleway" -}}
 {{- $s := $v.sfu.scaleway -}}
 {{- if or (not $s.host) (not $s.credentialsSecret) (not $s.workerSecurityGroupId) (not $s.managedTag) -}}

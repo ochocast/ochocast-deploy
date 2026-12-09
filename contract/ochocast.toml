@@ -163,6 +163,10 @@ SFU_CONTROL_TOKEN = "chart"
 SFU_ID = "chart"
 SFU_WEBHOOK_SECRET = "chart"
 STUN_SERVERS = "chart"
+# Optional TURN relay: sfu.turn (chart), TURN_* in .env (Compose). Empty = STUN only.
+TURN_PASSWORD = "chart"
+TURN_SERVER = "chart"
+TURN_USERNAME = "chart"
 # sfu.mode=scaleway: the control plane creates worker VMs. SCW_ACCESS_KEY, SCW_SECRET_KEY and
 # SCW_DEFAULT_PROJECT_ID come from sfu.scaleway.credentialsSecret (envFrom).
 SCW_ACCESS_KEY = "chart"
@@ -191,10 +195,6 @@ KEY_FILE = "default"
 CASCADE_AUTH_KEY = "default"
 SFU_REGION = "default"
 SFU_ZONE = "default"
-# TURN is optional: deployments that need it set the three (docs/known-issues.md).
-TURN_PASSWORD = "default"
-TURN_SERVER = "default"
-TURN_USERNAME = "default"
 
 [settings.live-recorder]
 BACKEND_PUBLIC_URL = "chart"
