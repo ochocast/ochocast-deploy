@@ -409,7 +409,7 @@ transcoding:
 # -- Automatic French subtitles (Whisper) for uploaded videos, in a nightly batch, and the search in
 # their text. Needs transcoding.enabled (the workers extract the audio) and an https
 # objectStorage.endpoint (the worker downloads the audio from a pre-signed URL). The worker runs as a
-# Deployment of the release, scaled from 0 to 1 pod for each batch by a small controller
+# StatefulSet of the release, scaled from 0 to 1 pod for each batch by a small controller
 # (files/worker-control.py), so it costs nothing between batches.
 transcription:
   enabled: false

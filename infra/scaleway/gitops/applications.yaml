@@ -44,7 +44,7 @@ spec:
   # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-production-transcript
 ---
@@ -89,6 +89,6 @@ spec:
   # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-staging-transcript

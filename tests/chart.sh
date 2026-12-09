@@ -216,7 +216,13 @@ grep -A1 'name: WORKER_START_URL' <<<"$be" | grep -q 'value: "https://t-ochocast
   && ok "backend starts the transcription worker through the controller, over HTTPS" || bad "backend transcription settings"
 grep -q 'name: trust-bundle' <<<"$be" && ok "backend trusts the internal CA" || bad "backend does not trust the internal CA"
 grep -q 'kind: Secret' <<<"$(workload "$out" Secret t-ochocast-internal-tls)" && ok "internal certificate generated" || bad "no internal certificate"
-[ "$(workload "$out" Deployment t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
+[ "$(workload "$out" StatefulSet t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
+# A claim with no pod never binds on WaitForFirstConsumer storage, and "helm install --wait" waits for it.
+grep -q 'volumeClaimTemplates:' <<<"$(workload "$out" StatefulSet t-ochocast-transcript)" && ! grep -q 'name: t-ochocast-transcript-models' <<<"$out" \
+  && ok "model cache claimed with the worker's first pod (no claim left unbound at 0 pods)" || bad "model cache claim without a pod"
+# ElasticMQ listens on loopback: its probe goes through the TLS sidecar.
+grep -A1 'readinessProbe:' <<<"$(workload "$out" Deployment t-ochocast-queue)" | grep -q 'port: https, scheme: HTTPS' \
+  && ok "bundled queue's readiness checked through its TLS sidecar" || bad "bundled queue probed on its loopback port"
 grep -A1 'name: TRANSCRIPT_ALLOWED_AUDIO_HOSTS' <<<"$out" | grep -q 'value: "s3.ochocast.192.0.2.10.nip.io"' \
   && ok "transcription worker only downloads from the S3 host" || bad "audio host allow-list"
 grep -q 'resourceNames: \["t-ochocast-transcript"\]\|- t-ochocast-transcript$' <<<"$(workload "$out" Role t-ochocast-transcript-control)" \

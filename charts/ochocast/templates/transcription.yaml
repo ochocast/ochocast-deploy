@@ -2,29 +2,14 @@
 {{- $tr := .Values.transcription -}}
 {{- $worker := printf "%s-transcript" (include "ochocast.fullname" .) -}}
 {{- $control := printf "%s-transcript-control" (include "ochocast.fullname" .) -}}
-{{- if $tr.worker.modelCache.enabled }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ $worker }}-models
-  labels:
-    {{- include "ochocast.labels" . | nindent 4 }}
-    app.kubernetes.io/component: transcript
-spec:
-  accessModes: [ReadWriteOnce]
-  {{- with $tr.worker.modelCache.storageClassName }}
-  storageClassName: {{ . | quote }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ $tr.worker.modelCache.size }}
----
-{{- end }}
 # The Whisper worker. It sits at 0 pods; the controller below scales it to 1 for each nightly batch
 # and back to 0 after it. Upgrades keep the current count (a batch may be running).
-{{- $current := lookup "apps/v1" "Deployment" .Release.Namespace $worker }}
+# A StatefulSet so that its model cache volume is created with its first pod and kept at 0 pods: a
+# claim with no pod never binds on WaitForFirstConsumer storage (local-path, most CSI drivers), and
+# "helm install --wait" would wait for it forever.
+{{- $current := lookup "apps/v1" "StatefulSet" .Release.Namespace $worker }}
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: {{ $worker }}
   labels:
@@ -38,9 +23,8 @@ spec:
   {{- else }}
   replicas: 0
   {{- end }}
-  # One pod at a time: the model cache volume is ReadWriteOnce.
-  strategy:
-    type: Recreate
+  serviceName: {{ $worker }}
+  # One pod: an update stops it before starting the new one (the model cache volume is ReadWriteOnce).
   selector:
     matchLabels:
       {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript") | nindent 6 }}
@@ -119,13 +103,10 @@ spec:
             {{- end }}
         {{- include "ochocast.tlsSidecar" (dict "root" . "target" 8080) | nindent 8 }}
       volumes:
+        {{- if not $tr.worker.modelCache.enabled }}
         - name: models
-          {{- if $tr.worker.modelCache.enabled }}
-          persistentVolumeClaim:
-            claimName: {{ $worker }}-models
-          {{- else }}
           emptyDir: {}
-          {{- end }}
+        {{- end }}
         - name: tmp
           emptyDir: {}
         {{- if .Values.trustedCA.configMap }}
@@ -142,6 +123,22 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+  {{- if $tr.worker.modelCache.enabled }}
+  # Kept when the worker scales to 0 and when the release is uninstalled (delete it by hand).
+  volumeClaimTemplates:
+    - metadata:
+        name: models
+        labels:
+          {{- include "ochocast.selectorLabels" (dict "root" . "component" "transcript") | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $tr.worker.modelCache.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $tr.worker.modelCache.size }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -159,7 +156,7 @@ spec:
       targetPort: https
 ---
 # The controller the backend calls to start and stop the worker (WORKER_START_URL, WORKER_STOP_URL).
-# Its account may only read and change the scale of the worker's Deployment.
+# Its account may only read and change the scale of the worker's StatefulSet.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -178,7 +175,7 @@ metadata:
     app.kubernetes.io/component: transcript-control
 rules:
   - apiGroups: [apps]
-    resources: [deployments/scale]
+    resources: [statefulsets/scale]
     resourceNames: [{{ $worker | quote }}]
     verbs: [get, patch]
 ---
@@ -246,7 +243,7 @@ spec:
           env:
             - name: NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
-            - name: DEPLOYMENT
+            - name: STATEFULSET
               value: {{ $worker | quote }}
             - name: IDLE_REPLICAS
               value: {{ ternary "1" "0" $tr.worker.alwaysOn | quote }}

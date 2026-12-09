@@ -35,7 +35,7 @@ diagnose() {
   k get pods,pvc -o wide 2>&1 | sed 's/^/  /'
   k get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/  /'
   for c in deploy/$rel-backend:backend deploy/$rel-ffmpeg-transcode:worker deploy/$rel-ffmpeg-transcode:relay \
-    deploy/$rel-ffmpeg-merge:worker deploy/$rel-ffmpeg-merge:relay deploy/$rel-transcript:transcript \
+    deploy/$rel-ffmpeg-merge:worker deploy/$rel-ffmpeg-merge:relay statefulset/$rel-transcript:transcript \
     deploy/$rel-transcript-control:control deploy/$rel-queue:elasticmq; do
     echo "  [${c%%:*} ${c##*:}]"
     k logs "${c%%:*}" -c "${c##*:}" --tail 25 2>&1 | sed 's/^/    /'
@@ -123,7 +123,7 @@ check_subtitles() {
   local st up=0 url vtt _ n hits
   for _ in $(seq 120); do
     st=$(sql "select transcription_status from video_entity where id='$vid'")
-    [ "$(k get deploy $rel-transcript -o jsonpath='{.spec.replicas}' 2>/dev/null)" = 1 ] && up=1
+    [ "$(k get statefulset $rel-transcript -o jsonpath='{.spec.replicas}' 2>/dev/null)" = 1 ] && up=1
     case $st in ready|no_speech|failed|no_audio) break ;; esac
     sleep 10
   done
@@ -139,10 +139,10 @@ check_subtitles() {
     || bad "subtitle not stored or empty: $(head -c 200 <<<"$vtt")"
   grep -qi "$word" <<<"$vtt" && ok "Whisper recognised the spoken word \"$word\"" || bad "\"$word\" not in the subtitle"
   for _ in $(seq 36); do
-    [ "$(k get deploy $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && break; sleep 5
+    [ "$(k get statefulset $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && break; sleep 5
   done
-  [ "$(k get deploy $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && [ "$(sql 'select worker_requested from transcription_runtime where id = 1')" = f ] \
-    && ok "the worker is back to 0 pods after the batch" || bad "worker still running: $(k get deploy $rel-transcript -o jsonpath='{.spec.replicas}') replica(s)"
+  [ "$(k get statefulset $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && [ "$(sql 'select worker_requested from transcription_runtime where id = 1')" = f ] \
+    && ok "the worker is back to 0 pods after the batch" || bad "worker still running: $(k get statefulset $rel-transcript -o jsonpath='{.spec.replicas}') replica(s)"
   # The transcript is indexed just after the batch stores it.
   for _ in $(seq 12); do
     hits=$(api "search?q=$word")
@@ -329,7 +329,7 @@ helm install $rel charts/ochocast -n $ns "${set_[@]}" --wait --timeout 15m >"$tm
   || { bad "helm install"; tail -5 "$tmp/helm.log"; exit 1; }
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "site over HTTPS, certificate from the test CA" || bad "site over HTTPS"
-[ "$(k get deploy $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && ok "Whisper worker installed at 0 pods" || bad "Whisper worker not at 0"
+[ "$(k get statefulset $rel-transcript -o jsonpath='{.spec.replicas}')" = 0 ] && ok "Whisper worker installed at 0 pods" || bad "Whisper worker not at 0"
 
 echo "[register + token]"
 register_token
