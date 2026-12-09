@@ -393,6 +393,10 @@ transcoding:
       existingSecret: ""
       # -- The maxReceiveCount of your queues' redrive policy: the chart checks the job settings against it.
       maxReceiveCount: 5
+      # -- URLs of the two dead-letter queues, for the relays' metrics and the alert on failed jobs
+      # (the key needs GetQueueAttributes on them). Empty: not watched.
+      transcodeDeadLetterQueueUrl: ""
+      mergeDeadLetterQueueUrl: ""
   # -- How the backend paces jobs. The chart refuses values that do not fit the queue.
   jobs:
     # -- TRANSCODING_LEASE_SECONDS and RECORDING_MERGE_LEASE_SECONDS: a claimed job is its worker's for

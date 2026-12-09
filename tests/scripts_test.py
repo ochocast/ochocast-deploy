@@ -57,6 +57,7 @@ socket.getaddrinfo = _fake
 class FakeQueue(BaseHTTPRequestHandler):
     """The SQS query API calls the relay makes, answered like ElasticMQ does."""
     messages = []      # [id, body, receives]
+    dead = 0           # messages in the dead-letter queue (<queue>-dead)
     deleted = []
     retried = []
     authorizations = []
@@ -78,6 +79,14 @@ class FakeQueue(BaseHTTPRequestHandler):
         elif action == "DeleteMessage":
             FakeQueue.deleted.append(form["ReceiptHandle"][0])
             out = f"<DeleteMessageResponse {ns}><ResponseMetadata><RequestId>1</RequestId></ResponseMetadata></DeleteMessageResponse>"
+        elif action == "GetQueueAttributes":
+            asked = sorted(v[0] for k, v in form.items() if k.startswith("AttributeName."))
+            assert asked == ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"], asked
+            visible = FakeQueue.dead if form["QueueUrl"][0].endswith("-dead") else len(FakeQueue.messages)
+            attrs = "".join(f"<Attribute><Name>{n}</Name><Value>{v}</Value></Attribute>"
+                            for n, v in (("ApproximateNumberOfMessages", visible), ("ApproximateNumberOfMessagesNotVisible", 0)))
+            out = (f"<GetQueueAttributesResponse {ns}><GetQueueAttributesResult>{attrs}</GetQueueAttributesResult>"
+                   "</GetQueueAttributesResponse>")
         elif action == "ChangeMessageVisibility":
             FakeQueue.retried.append((form["ReceiptHandle"][0], form["VisibilityTimeout"][0]))
             out = f"<ChangeMessageVisibilityResponse {ns}/>"
@@ -143,6 +152,10 @@ class QueueRelay(unittest.TestCase):
         tmp = os.environ["TMP_DIR"]
         queue = tls_server(FakeQueue)
         worker = plain_server(FakeWorker)
+        FakeQueue.dead = 2
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            metrics_port = s.getsockname()[1]
         FakeQueue.messages[:] = [
             ["m1", json.dumps({"status": 200, "job": "<&>"}), 0],
             ["m2", json.dumps({"status": 401}), 0],
@@ -151,6 +164,8 @@ class QueueRelay(unittest.TestCase):
         env = script_env(
             tmp,
             QUEUE_URL=f"https://{RELEASE}-queue:{queue.server_address[1]}/000000000000/transcode",
+            DEAD_LETTER_QUEUE_URL=f"https://{RELEASE}-queue:{queue.server_address[1]}/000000000000/transcode-dead",
+            METRICS_PORT=str(metrics_port),
             QUEUE_REGION="elasticmq", QUEUE_ACCESS_KEY="AK", QUEUE_SECRET_KEY="SK",
             QUEUE_CA_FILE=f"{TLS}/ca.crt", WORKER_URL=f"http://127.0.0.1:{worker.server_address[1]}/",
             RECEIVE_WAIT_SECONDS="1", RETRY_DELAY_SECONDS="45")
@@ -160,6 +175,9 @@ class QueueRelay(unittest.TestCase):
             deadline = time.time() + 20
             while time.time() < deadline and len(FakeQueue.deleted) + len(FakeQueue.retried) < 3:
                 time.sleep(0.2)
+            time.sleep(0.3)
+            with urllib.request.urlopen(f"http://127.0.0.1:{metrics_port}/metrics", timeout=10) as response:
+                scraped = response.read().decode()
         finally:
             relay.terminate()
             out = relay.communicate(timeout=30)[0]
@@ -168,6 +186,15 @@ class QueueRelay(unittest.TestCase):
         self.assertEqual(json.loads(FakeWorker.received[0])["job"], "<&>", "the body reaches the worker unchanged")
         self.assertEqual(FakeQueue.deleted, ["rh-m1", "rh-m2"], out)
         self.assertEqual(FakeQueue.retried, [("rh-m3", "45")], out)
+        for line in ('ochocast_relay_messages_total{queue="transcode",result="done"} 1',
+                     'ochocast_relay_messages_total{queue="transcode",result="refused"} 1',
+                     'ochocast_relay_messages_total{queue="transcode",result="retried"} 1',
+                     'ochocast_relay_errors_total{queue="transcode",stage="receive"} 0',
+                     'ochocast_queue_up{queue="transcode"} 1',
+                     'ochocast_queue_messages{queue="transcode",kind="main"} 0',
+                     'ochocast_queue_messages{queue="transcode",kind="dead_letter"} 2',
+                     'ochocast_queue_messages_in_flight{queue="transcode",kind="dead_letter"} 0'):
+            self.assertIn(line + "\n", scraped, scraped)
         self.assertTrue(all(a.startswith("AWS4-HMAC-SHA256 Credential=AK/") and "/elasticmq/sqs/aws4_request" in a
                             for a in FakeQueue.authorizations), FakeQueue.authorizations[:1])
         queue.shutdown()

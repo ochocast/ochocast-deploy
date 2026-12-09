@@ -48,6 +48,19 @@ IfNotPresent
 {{- end -}}
 {{- end -}}
 
+{{/* Dead-letter queue of a queue, for the relays' metrics: "<queue>-dead" in the bundled queue,
+     the URL given for an external one (empty: not watched).
+     usage: include "ochocast.queue.deadLetterUrl" (dict "root" . "queue" "transcode") */}}
+{{- define "ochocast.queue.deadLetterUrl" -}}
+{{- if include "ochocast.queue.bundled" .root -}}
+{{- printf "%s-dead" (include "ochocast.queue.url" .) -}}
+{{- else if eq .queue "merge" -}}
+{{- .root.Values.transcoding.queue.external.mergeDeadLetterQueueUrl -}}
+{{- else -}}
+{{- .root.Values.transcoding.queue.external.transcodeDeadLetterQueueUrl -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Secret and keys holding the queue's access key pair. */}}
 {{- define "ochocast.queue.secretName" -}}
 {{- if include "ochocast.queue.bundled" . -}}

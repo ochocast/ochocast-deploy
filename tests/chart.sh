@@ -201,6 +201,21 @@ out=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=b
 [ "$(grep -c 'kind: ServiceMonitor' <<<"$out")" = 2 ] && grep -q 'alert: OchocastBackupLate' <<<"$out" && grep -q 'alert: OchocastComponentDown' <<<"$out" \
   && ok "ServiceMonitors and alert rules rendered" || bad "monitoring objects missing"
 helm template t . -f examples/values-minimal.yaml | contains 'monitoring.coreos.com' && bad "monitoring objects without the CRDs" || ok "no Prometheus objects unless asked"
+out=$(helm template t . -f examples/values-onprem.yaml --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true --set networkPolicy.enabled=true)
+grep -q 'port: relay-metrics' <<<"$(workload "$out" PodMonitor t-ochocast-queue-relay)" \
+  && [ "$(grep -c '{ name: relay-metrics, containerPort: 9100 }' <<<"$out")" = 2 ] \
+  && [ "$(grep -A1 'name: METRICS_PORT' <<<"$out" | grep -c 'value: "9100"')" = 2 ] \
+  && grep -A1 'name: DEAD_LETTER_QUEUE_URL' <<<"$out" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/merge-dead"' \
+  && ok "queue relays serve metrics (PodMonitor), the bundled dead-letter queues watched" || bad "queue relay metrics"
+grep -q 'alert: OchocastJobsDeadLettered' <<<"$out" && grep -q 'alert: OchocastQueueRelayErrors' <<<"$out" \
+  && grep -q 'kind="dead_letter"' <<<"$out" && ok "alerts on dead-lettered jobs and relay errors" || bad "job alerts missing"
+workload "$out" NetworkPolicy t-ochocast-queue-relay-metrics | grep -q 'port: 9100 }' \
+  && ok "network policies let Prometheus reach the relays' metrics port only" || bad "relay metrics blocked by the policies"
+helm template t . -f examples/values-minimal.yaml --set metrics.prometheusRule.enabled=true | contains 'OchocastJobsDeadLettered' \
+  && bad "job alerts without transcoding" || ok "no job alerts without transcoding"
+out=$(helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.transcodeDeadLetterQueueUrl=https://sqs.example.org/p/transcode-dead)
+[ "$(grep -A1 'name: DEAD_LETTER_QUEUE_URL' <<<"$out" | grep -c 'value: "https://sqs.example.org/p/transcode-dead"')" = 1 ] \
+  && ok "external dead-letter queue watched when its URL is given" || bad "transcodeDeadLetterQueueUrl ignored"
 
 for e in staging production; do
   out=$(helm template t . -f ../../infra/scaleway/gitops/environments/$e/values.yaml 2>&1) \

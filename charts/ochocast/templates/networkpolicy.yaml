@@ -173,6 +173,28 @@ spec:
           endPort: {{ add .Values.sfu.kubernetes.signallingPort .Values.sfu.kubernetes.autoscaling.maxReplicas -1 }}
         {{- end }}
 {{- end }}
+{{- if and .Values.transcoding.enabled .Values.metrics.serviceMonitor.enabled }}
+---
+# Prometheus scrapes the queue relays (PodMonitor) from its own namespace, whichever it is: only their metrics port,
+# which serves counters and queue depths, nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ochocast.fullname" . }}-queue-relay-metrics
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: TCP, port: 9100 }
+{{- end }}
 {{- if .Values.transcription.enabled }}
 ---
 # The transcription controller scales the worker through the Kubernetes API: the API server's

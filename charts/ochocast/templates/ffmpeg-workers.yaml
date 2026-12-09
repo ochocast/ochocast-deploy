@@ -114,6 +114,15 @@ spec:
               value: http://127.0.0.1:8080/
             - name: VISIBILITY_TIMEOUT_SECONDS
               value: {{ $t.queue.visibilityTimeoutSeconds | int | quote }}
+            # Prometheus metrics: messages relayed, errors, depths of the queue and its dead-letter queue.
+            - name: METRICS_PORT
+              value: "9100"
+            {{- with include "ochocast.queue.deadLetterUrl" (dict "root" $ "queue" .queue) }}
+            - name: DEAD_LETTER_QUEUE_URL
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - { name: relay-metrics, containerPort: 9100 }
             {{- if include "ochocast.queue.bundled" $ }}
             - name: QUEUE_CA_FILE
               value: /etc/ochocast-internal-ca/ca.crt

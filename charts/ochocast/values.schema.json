@@ -223,7 +223,9 @@
                 "transcodeQueueUrl": { "type": "string" },
                 "mergeQueueUrl": { "type": "string" },
                 "existingSecret": { "type": "string" },
-                "maxReceiveCount": { "type": "integer", "minimum": 1 }
+                "maxReceiveCount": { "type": "integer", "minimum": 1 },
+                "transcodeDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
+                "mergeDeadLetterQueueUrl": { "$ref": "#/definitions/url" }
               }
             }
           }
