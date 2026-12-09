@@ -90,8 +90,10 @@
 {{- fail "sfu.mode=external needs sfu.controlToken.existingSecret: a Secret with your control plane's SFU_CONTROL_TOKEN under \"token\"" -}}
 {{- end -}}
 {{- if $v.transcoding.enabled -}}
-{{- if and (not $v.ingress.tls.enabled) (not $v.transcoding.backendUrl) -}}
-{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend only sends jobs with an https PUBLIC_API_URL, and workers only send results over HTTPS (or set transcoding.backendUrl to an https URL)" -}}
+{{- /* PUBLIC_API_URL (HLS playlist URLs for browsers) follows the ingress scheme: the backend
+     refuses to start with a queue unless it is https, whatever URL the workers report to. */ -}}
+{{- if not $v.ingress.tls.enabled -}}
+{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend refuses to start with a queue unless its public URL (PUBLIC_API_URL, built from the ingress scheme) is https; transcoding.backendUrl only changes where workers send results" -}}
 {{- end -}}
 {{- if and $v.transcoding.backendUrl (not (hasPrefix "https://" $v.transcoding.backendUrl)) -}}
 {{- fail "transcoding.backendUrl must be an https URL ending in /api" -}}

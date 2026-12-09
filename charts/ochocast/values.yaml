@@ -356,7 +356,8 @@ transcoding:
   # "helm template" workflow).
   existingSecret: ""
   # -- The URL workers send results to, with /api. Empty = the site's public URL: workers come in
-  # through the ingress like browsers do, so network policies need nothing more. Must be https.
+  # through the ingress like browsers do, so network policies need nothing more. Must be https, and
+  # does not replace ingress.tls.enabled (the backend's own public URL must be https too).
   backendUrl: ""
   queue:
     # -- bundled: an ElasticMQ queue in the release (SQS API, memory only: after a restart the backend

@@ -292,6 +292,7 @@ refuse "sfu.turn needs sfu.mode kubernetes or scaleway" --set 'sfu.turn.urls={tu
 refuse "sfu.turn.urls needs sfu.turn.existingSecret" -f examples/values-onprem.yaml --set 'sfu.turn.urls={turn:t.example.org:3478}'
 refuse "does not match pattern"        -f examples/values-onprem.yaml --set 'sfu.turn.urls={t.example.org:3478}' --set sfu.turn.existingSecret=turn
 refuse "transcoding.enabled needs ingress.tls.enabled" --set transcoding.enabled=true --set ingress.tls.enabled=false
+refuse "transcoding.enabled needs ingress.tls.enabled" --set transcoding.enabled=true --set ingress.tls.enabled=false --set transcoding.backendUrl=https://live.example.org/api
 refuse "transcoding.backendUrl must be an https URL" --set transcoding.enabled=true --set transcoding.backendUrl=http://backend/api
 refuse "transcoding.queue.mode"        -f examples/values-onprem.yaml --set transcoding.queue.mode=redis
 refuse "transcoding.queue.mode=external needs" -f examples/values-onprem.yaml --set transcoding.queue.mode=external
