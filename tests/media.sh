@@ -23,9 +23,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 cluster=ochocast-media ns=ochocast rel=ochocast host=ochocast.test base=https://ochocast.test
-# Whisper reads French (the backend asks for it): this sentence, and a word of it to search for.
+# Whisper reads French (the backend asks for it): this sentence, and a word of it to search for,
+# one the "tiny" model hears in espeak-ng's voice ("chocolat" comes out as "chocorat").
 speech="Bonjour à tous. Aujourd'hui, nous parlons de chocolat. Le chocolat noir est délicieux. Merci et à bientôt."
-word=chocolat
+word=bonjour
 tmp=$(mktemp -d)
 export KUBECONFIG=$tmp/kubeconfig
 k() { kubectl -n $ns "$@"; }
@@ -195,7 +196,8 @@ merge_publish() { # merge_publish <title>
     [ "$st" = ready ] || [ "$st" = failed ] && break
     sleep 5; renew_token
   done
-  [ "$st" = ready ] && ok "merge worker joined the segments (merged recording ready)" || { bad "merge ${st:-missing}"; return 1; }
+  [ "$st" = ready ] && ok "merge worker joined the segments (merged recording ready)" \
+    || { bad "merge ${st:-missing}: $(k exec statefulset/$rel-postgresql -- psql -U ochocast -d ochocast -Atc "select attempts, result->>'error' from recording_merge_job where \"recordingId\"='$merged'" 2>/dev/null | tail -c 1500)"; return 1; }
   up=$(api "recordings/$merged/upload" -X POST | jq -r '.id // empty')
   resp=$(api "video-uploads/$up/complete" -F "title=$1" -F description=merge)
   vid=$(jq -r '.id // empty' <<<"$resp")
@@ -333,6 +335,8 @@ helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
 
 echo "[register + token]"
 register_token
+# The site's first call creates the application user.
+[ "$(api users/login -o /dev/null -w '%{http_code}')" = 200 ] && ok "API accepts the Keycloak token" || bad "token rejected by the backend"
 
 echo "[transcoding]"
 make_speech_video && ok "test video with French speech (espeak-ng)" || { bad "speech video"; exit 1; }
