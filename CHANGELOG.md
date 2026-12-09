@@ -38,7 +38,8 @@ Features
 
 Fixes
 - Installs from an empty database have the content search tables (`db-search-schema.js`, chart and
-  Compose): the bootstrap marked `AddContentSearch` as applied without creating them.
+  Compose): the bootstrap marked `AddContentSearch` as applied without creating them. They are
+  created all at once: a start killed halfway no longer leaves them without their index.
 
 ## 0.4.0
 
