@@ -270,15 +270,16 @@ bootstrap interrupted
 # timestamp order, right after the migration creating its table (a plain "migration:run" would now
 # fail on it).
 for at in Migrations0727693178725 AddChatMessageEditsAndReactions; do
-  new_db "killed_$at"
-  start_killed chart "killed_$at" "$at"
+  db=killed_$(tr "[:upper:]" "[:lower:]" <<<"$at")
+  new_db "$db"
+  start_killed chart "$db" "$at"
   [ "$status" != 0 ] && grep -q "killed before $at" <<<"$out" || bad "could not kill the replay before $at (status $status): $(tail -2 <<<"$out")"
-  done_before=$(recorded "killed_$at" | grep -E "^[0-9]+\$" || echo 0)
-  migrate "killed_$at"
-  [ "$status" = 0 ] && grep -q 'first start was interrupted' <<<"$out" && [ "$(recorded "killed_$at")" = "$n" ] \
-    && [ "$(admin "killed_$at" "select to_regclass('ochocast_bootstrap') is null")" = t ] && complete "killed_$at" \
+  done_before=$(recorded "$db" | grep -E "^[0-9]+\$" || echo 0)
+  migrate "$db"
+  [ "$status" = 0 ] && grep -q 'first start was interrupted' <<<"$out" && [ "$(recorded "$db")" = "$n" ] \
+    && [ "$(admin "$db" "select to_regclass('ochocast_bootstrap') is null")" = t ] && complete "$db" \
     && ok "killed before $at ($done_before recorded): the next start finishes in the same order" \
-    || bad "replay killed before $at not resumed ($(why "killed_$at"))"
+    || bad "replay killed before $at not resumed ($(why "$db"))"
 done
 
 # A marker proves that a first start began, not that nothing was restored into the database since.
@@ -337,15 +338,21 @@ migrate fresh
 schema fresh >"$tmp/fresh2.sql"
 [ "$status" = 0 ] && grep -q 'already initialised' <<<"$out" && grep -q 'db-repair: nothing to repair' <<<"$out" \
   && cmp -s "$tmp/fresh.sql" "$tmp/fresh2.sql" && ok "the next start changes nothing" || bad "second chart start ($(why fresh))"
-# Not a failure: how far the entities are from the schema the migrations build (production's).
 # Every table and column the entities use exists: what schema:sync would still do changes no more
-# than types, defaults and the names of indexes and constraints (listed, not a failure).
+# than types, defaults and the names of indexes and constraints (listed, not a failure). A column
+# whose type differs is dropped and added again by sync: it exists, and does not count.
 typeorm fresh schema:log
 statements=$(grep -E '^\s*(ALTER|CREATE|DROP|COMMENT)' <<<"$out")
 echo "  info  schema:log after the replay: $(grep -c . <<<"$statements") statement(s)"
-sed 's/^/          /' <<<"$statements" | cut -c1-200 | head -40
-[ "$status" = 0 ] && ! grep -qE '^\s*CREATE TABLE|^\s*ALTER TABLE "[^"]+" ADD "' <<<"$statements" \
-  && ok "every table and column of the entities exists" || bad "tables or columns of the entities missing: $(grep -E 'CREATE TABLE|ADD "' <<<"$statements" | head -3)"
+sed 's/^/          /' <<<"$statements" | cut -c1-200 | head -80
+absent=$(grep -E '^\s*CREATE TABLE' <<<"$statements" | head -3)
+while read -r table column; do
+  [ -n "$table" ] || continue
+  [ "$(admin fresh "select count(*) from information_schema.columns where table_schema = 'public' and table_name = '$table' and column_name = '$column'")" = 1 ] \
+    || absent="$absent $table.$column"
+done < <(sed -nE 's/^\s*ALTER TABLE "([^"]+)" ADD "([^"]+)".*/\1 \2/p' <<<"$statements")
+[ "$status" = 0 ] && [ -z "$absent" ] && ok "every table and column of the entities exists" \
+  || bad "tables or columns of the entities missing (status $status): $absent"
 
 echo "[database built by the previous bootstrap: entities, migrations recorded without running them]"
 new_db legacy
