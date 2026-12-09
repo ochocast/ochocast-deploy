@@ -223,6 +223,31 @@ for e in staging production; do
     && ok "$e GitOps values render with no generated Secret (Argo CD)" || bad "$e GitOps values"
 done
 
+echo "[manifest structure]"
+# helm template does not validate fields against the Kubernetes schema; the API server does, and
+# refuses the whole release. Every container's ports and env entries must have their own shape.
+shape='
+import sys, yaml
+bad = []
+for doc in yaml.safe_load_all(sys.stdin):
+    if not doc: continue
+    spec = doc.get("spec", {})
+    pod = spec.get("jobTemplate", {}).get("spec", spec).get("template", {}).get("spec", {})
+    for c in pod.get("containers", []) + pod.get("initContainers", []):
+        where = "%s/%s %s" % (doc["kind"], doc["metadata"]["name"], c["name"])
+        for p in c.get("ports", []):
+            if set(p) - {"name", "containerPort", "protocol", "hostPort"} or not isinstance(p.get("containerPort"), int):
+                bad.append("%s port %s" % (where, p))
+        for e in c.get("env", []):
+            if "name" not in e or len(set(e) & {"value", "valueFrom"}) != 1:
+                bad.append("%s env %s" % (where, e))
+print("\n".join(bad))
+'
+for args in "-f examples/values-minimal.yaml" "-f examples/values-external.yaml" "-f examples/values-onprem.yaml" \
+            "-f examples/values-scaleway.yaml" "-f examples/values-onprem.yaml --set trustedCA.configMap=ca --set metrics.serviceMonitor.enabled=true"; do
+  res=$(helm template t . $args | python3 -c "$shape" 2>&1)
+  [ -z "$res" ] && ok "well-formed ports and env: $args" || bad "malformed manifest ($args): $(head -3 <<<"$res")"
+done
 echo "[administrators]"
 helm template t . -f examples/values-minimal.yaml | contains 'name: t-ochocast-admins$' && bad "admins job without admins" || ok "no admins job unless admins are listed"
 for f in values-minimal values-external; do
