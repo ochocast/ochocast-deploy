@@ -2,8 +2,8 @@
 # once by hand or with the console; keep it private). Copy to backend.hcl (ignored by Git), then in
 # each module:
 #   tofu init -backend-config=../backend.hcl -backend-config="key=cluster.tfstate"
-# with key=datastores.tfstate and key=sfu-support.tfstate in the other two. Credentials come from
-# AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (a Scaleway API key), never from this file.
+# with key=datastores.tfstate, key=queues.tfstate and key=sfu-support.tfstate in the others.
+# Credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (a Scaleway API key), never from this file.
 bucket                      = "example-ochocast-tfstate"
 region                      = "fr-par"
 endpoints                   = { s3 = "https://s3.fr-par.scw.cloud" }

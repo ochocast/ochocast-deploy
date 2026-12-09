@@ -1,5 +1,5 @@
 # Talos Linux Kubernetes cluster on Scaleway Instances.
-# Ingress-nginx runs with hostNetwork on every node (see ../platform), so nodes accept 80/443 from anywhere.
+# Traefik runs with hostNetwork on every node (see ../platform), so nodes accept 80/443 from anywhere.
 # The Kubernetes and Talos APIs only accept var.admin_cidrs. NodePorts are not exposed.
 
 locals {
@@ -126,7 +126,7 @@ resource "scaleway_block_volume" "worker_ephemeral" {
   count      = var.worker_count
   name       = "${var.cluster_name}-worker-${count.index + 1}-ephemeral"
   iops       = 5000
-  size_in_gb = var.ephemeral_disk_gb
+  size_in_gb = var.worker_ephemeral_disk_gb
   tags       = local.tags
 }
 
@@ -204,7 +204,11 @@ data "talos_machine_configuration" "worker" {
   machine_secrets    = talos_machine_secrets.this.machine_secrets
   talos_version      = var.talos_version
   kubernetes_version = var.kubernetes_version
-  config_patches     = [yamlencode(local.common_patch)]
+  config_patches = [
+    yamlencode(local.common_patch),
+    # Labels the media workers select (transcoding.worker.nodeSelector and the like in ../gitops).
+    yamlencode({ machine = { nodeLabels = var.worker_node_labels } }),
+  ]
 }
 
 resource "talos_machine_configuration_apply" "controlplane" {
@@ -237,6 +241,25 @@ resource "talos_cluster_kubeconfig" "this" {
   client_configuration = talos_machine_secrets.this.client_configuration
   node                 = local.endpoint_ip
   endpoint             = local.endpoint_ip
+}
+
+# Optional: each environment's site and SFU names pointed at every node (Traefik serves 80/443 on
+# all of them). Keys use the node's position, known before the addresses are.
+locals {
+  ingress_ips = concat(scaleway_instance_ip.controlplane[*].address, scaleway_instance_ip.worker[*].address)
+  dns_records = var.dns_zone == "" ? {} : {
+    for pair in setproduct(var.dns_names, range(var.controlplane_count + var.worker_count)) :
+    "${pair[0]}/${pair[1]}" => { name = pair[0], node = pair[1] }
+  }
+}
+
+resource "scaleway_domain_record" "ingress" {
+  for_each = local.dns_records
+  dns_zone = var.dns_zone
+  name     = each.value.name
+  type     = "A"
+  data     = local.ingress_ips[each.value.node]
+  ttl      = 300
 }
 
 data "talos_client_configuration" "this" {

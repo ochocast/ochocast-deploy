@@ -13,7 +13,7 @@
 | SFU worker | Relays WebRTC media (Pion). Registers itself with the control plane. | `sfuServer/Dockerfile.sfu` | public IP, open UDP range |
 | coturn | Relays media for viewers behind restrictive networks. Optional. | Ubuntu package | public IP, UDP 3478 and a relay range |
 | FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles) and merge the segments of a recording. Two Deployments of the same image (`FFMPEG_WORKER_MODE` transcode or merge), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
-| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and a key pair |
+| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and one key pair (or one for the backend, one for the relays) |
 | Transcription worker | Whisper (faster-whisper) behind an HTTP API: the backend sends it audio URLs in a nightly batch and stores subtitles. Scaled from 0 to 1 pod for the batch by a small controller (`worker-control.py`), so it costs nothing in between. Chart `transcription.enabled`. | `ffmpegServer/Dockerfile.transcript` (target `cpu`) | S3 over HTTPS, a volume for the model, 2 to 4 GB of memory |
 | live recorder | Records the lives of armed tracks to MP4 and uploads each one to the backend as a segment for the organizer. Optional: `compose/sfu.yml`, chart `recorder.enabled`. One shared recorder, or one on each worker VM with `sfu.mode=scaleway`. | `liveRecoder/Dockerfile` | the SFU (WebRTC viewer), the backend (`RECORDING_SHARED_SECRET`), a disk |
 
@@ -138,7 +138,7 @@ What you must provide if you bring your own instead of using the template's.
 | Keycloak | VM or pod | pod or EC2 | pod | pod | pod | Keycloak operator, Compose file here |
 | SFU autoscaling | worker VMs on demand (`sfu.mode=scaleway`) | worker pods, HPA on CPU (`sfu.mode=kubernetes`, nodes with public IPs) | same | same | same | worker pods, HPA on CPU (`sfu.mode=kubernetes`, [`infra/onprem/`](../infra/onprem/)) |
 | DNS | Domains and DNS | Route 53 | Cloud DNS | Azure DNS | OVHcloud DNS | any |
-| Job queue | Queues (SQS API) | SQS | none with the SQS API: bundled ElasticMQ | none: bundled ElasticMQ | none: bundled ElasticMQ | bundled ElasticMQ |
+| Job queue | Queues (SQS API, `infra/scaleway/queues`) | SQS | none with the SQS API: bundled ElasticMQ | none: bundled ElasticMQ | none: bundled ElasticMQ | bundled ElasticMQ |
 | Subtitles | worker pod (CPU), or a GPU pool | pod, GPU node group | pod, GPU node pool | pod, GPU node pool | pod | pod (CPU) |
 | Registry | Container Registry | ECR | Artifact Registry | ACR | Managed Private Registry | Harbor, ghcr.io |
 

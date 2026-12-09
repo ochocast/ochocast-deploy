@@ -43,7 +43,8 @@ sfu:
     maxWorkers: 1
 
 # Jobs go through Scaleway Queues (SQS API) instead of the bundled queue; the workers run in the
-# cluster. The two queues and their credentials come from infra/scaleway (Messaging and Queuing).
+# cluster. The two queues, their dead-letter queues and both key pairs come from infra/scaleway/queues
+# (outputs chart_values, backend_keys, relay_keys).
 transcoding:
   enabled: true
   queue:
@@ -53,7 +54,10 @@ transcoding:
       region: fr-par
       transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode
       mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge
-      existingSecret: ochocast-queue  # keys: accessKey, secretKey
+      existingSecret: ochocast-queue             # keys: accessKey, secretKey (the backend: send only)
+      relayExistingSecret: ochocast-queue-relay  # keys: accessKey, secretKey (the relays: receive only)
+  # infra/scaleway/gitops also pins the workers to the worker nodes
+  # (worker.nodeSelector, merge.nodeSelector, transcription.worker.nodeSelector: ochocast.io/media).
 
 transcription:
   enabled: true

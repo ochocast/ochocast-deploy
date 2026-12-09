@@ -241,6 +241,53 @@ done
 grep -q 'name: PGHOST, value: "db.example.org"' <<<"$job" && grep -q "key: password" <<<"$job" \
   && ok "admins job uses the external database" || bad "admins job database settings"
 cmp -s files/admins.sql ../../compose/postgres/admins.sql && ok "chart and compose run the same admins.sql" || bad "admins.sql copies differ"
+echo "[reference GitOps environments: every feature, Argo CD's names]"
+# No "| grep -q" after workload: grep exits at the first match and, under pipefail, awk's SIGPIPE fails the check.
+gitops=../../infra/scaleway/gitops
+for e in staging production; do
+  r=ochocast-$e
+  out=$(helm template $r . -n $e -f $gitops/environments/$e/values.yaml 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
+  grep -q '^kind: Secret$' <<<"$out" && bad "$e renders a Secret (Argo CD would change it on every sync)" || ok "$e renders no Secret: all come from ./sealed"
+  missing=""
+  for w in ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
+    [ -n "$(workload "$out" Deployment $r-$w)" ] || missing="$missing $w"
+  done
+  [ -n "$(workload "$out" CronJob $r-transcript-recovery)" ] || missing="$missing transcript-recovery"
+  [ -z "$missing" ] && ok "$e runs transcoding, merge and subtitles (workers, controller, recovery job)" || bad "$e lacks:$missing"
+  [ -n "$(workload "$out" Deployment $r-queue)" ] && bad "$e runs the bundled queue" || ok "$e uses Scaleway Queues, no bundled queue"
+  be=$(workload "$out" Deployment $r-backend)
+  grep -A1 'name: TRANSCODING_QUEUE_URL' <<<"$be" | grep -q "/ochocast-$e-transcode\"" \
+    && grep -A1 'name: RECORDING_MERGE_QUEUE_URL' <<<"$be" | grep -q "/ochocast-$e-merge\"" \
+    && grep -A1 'name: TRANSCRIPTION_ENABLED' <<<"$be" | grep -q 'value: "true"' \
+    && ok "$e backend queues uploads and merges in its own queues and runs the subtitle batch" || bad "$e backend transcoding settings"
+  grep -A3 'name: TRANSCODING_QUEUE_ACCESS_KEY' <<<"$be" | grep -q 'name: ochocast-queue$' \
+    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 2 ] \
+    && ok "$e backend sends with its key, the two relays receive with theirs" || bad "$e queue keys"
+  n=0; for w in ffmpeg-transcode ffmpeg-merge transcript; do
+    grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" Deployment $r-$w)" && n=$((n+1))
+  done
+  [ "$n" = 3 ] && ok "$e media workers pinned to the worker nodes" || bad "$e: $n of 3 media workers pinned to the worker nodes"
+  # Names Argo CD and cert-manager are given must be the rendered ones.
+  app=$(awk -v n="name: $r" 'BEGIN{RS="\n---\n"} $0 ~ "\n  " n "\n"' $gitops/applications.yaml)
+  grep -q "releaseName: $r$" <<<"$app" && ok "$e Argo CD release name is $r" || bad "$e Argo CD release name"
+  ign=$(sed -n 's/^      name: \(.*-transcript\)$/\1/p' <<<"$app")
+  [ -n "$ign" ] && grep -q '^  replicas: 0$' <<<"$(workload "$out" Deployment "$ign")" \
+    && ok "$e ignoreDifferences targets the rendered subtitle worker ($ign)" || bad "$e ignoreDifferences name '$ign' is not a rendered Deployment"
+  cert=$gitops/environments/$e/sealed/internal-tls.yaml
+  grep -q "secretName: $(sed -n 's/^  existingSecret: \(.*\)  #.*$/\1/p' <<<"$(sed -n '/^internalTLS:/,/^[a-z]/p' $gitops/environments/$e/values.yaml)")$" $cert \
+    && ok "$e internal certificate written to internalTLS.existingSecret" || bad "$e internal certificate Secret name"
+  missing=""
+  for svc in $(awk 'BEGIN{RS="\n---\n"} /(^|\n)kind: Service\n/ && /name: https/' <<<"$out" | sed -n 's/^  name: //p'); do
+    grep -q "^    - $svc$" $cert || missing="$missing $svc"
+  done
+  [ -z "$missing" ] && ok "$e internal certificate covers every internal HTTPS Service" || bad "$e internal certificate lacks:$missing"
+done
+out=$(helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.relayExistingSecret=)
+[ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue$')" = 2 ] \
+  && ok "relays share the backend's queue key when they have none of their own" || bad "relay key fallback"
+out=$(helm template t . -f examples/values-scaleway.yaml --set nodeSelector.pool=x --set transcoding.merge.nodeSelector.pool=media)
+grep -q 'pool: media' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-merge)" && grep -q 'pool: x' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-transcode)" \
+  && ok "each FFmpeg worker can run on its own nodes, else on the chart's" || bad "transcoding nodeSelector"
 
 echo "[transcoding and transcription]"
 # The values AGENTS.md (section 5) tells an agent to add turn both on, and render.

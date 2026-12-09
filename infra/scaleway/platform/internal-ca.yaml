@@ -1,0 +1,31 @@
+# Private CA for the HTTPS between each release's backend and its internal services (subtitle worker
+# and its controller: chart internalTLS). Argo CD renders the chart with "helm template", so the chart
+# cannot generate and keep this certificate itself: each environment asks this ClusterIssuer for one
+# (gitops/environments/<env>/sealed/internal-tls.yaml). The CA key stays in the cert-manager namespace;
+# the environments only receive their own certificate and the CA certificate.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ochocast-internal-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ochocast-internal-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: ochocast-internal-ca
+  secretName: ochocast-internal-ca
+  duration: 87600h # 10 years; renewing it means restarting every pod that trusts it
+  privateKey: { algorithm: ECDSA, size: 256 }
+  issuerRef: { name: ochocast-internal-selfsigned, kind: ClusterIssuer }
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ochocast-internal
+spec:
+  ca: { secretName: ochocast-internal-ca }

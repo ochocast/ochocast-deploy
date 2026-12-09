@@ -10,7 +10,14 @@ kubernetes_version = "1.34.0"
 cni                = "flannel"
 
 # Production: 3 control plane nodes and 2 workers survive a node loss. 1 and 1 for a test cluster.
-controlplane_count = 3
-controlplane_type  = "DEV1-M"
-worker_count       = 2
-worker_type        = "DEV1-M"
+# The workers also run the transcoding, merge and subtitle workers of both environments (README, "Sizing").
+controlplane_count       = 3
+controlplane_type        = "DEV1-M"
+worker_count             = 2
+worker_type              = "DEV1-XL"
+ephemeral_disk_gb        = 40
+worker_ephemeral_disk_gb = 100
+
+# Optional: A records for each environment's host and SFU host in a Scaleway DNS zone.
+dns_zone  = ""
+dns_names = ["live", "sfu", "staging", "sfu-staging"]

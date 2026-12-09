@@ -225,7 +225,8 @@
                 "existingSecret": { "type": "string" },
                 "maxReceiveCount": { "type": "integer", "minimum": 1 },
                 "transcodeDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
-                "mergeDeadLetterQueueUrl": { "$ref": "#/definitions/url" }
+                "mergeDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
+                "relayExistingSecret": { "type": "string" }
               }
             }
           }

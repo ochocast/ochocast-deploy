@@ -389,7 +389,8 @@ transcoding:
       transcodeQueueUrl: ""
       # -- Needed for transcoding.merge.enabled.
       mergeQueueUrl: ""
-      # -- Secret with "accessKey" and "secretKey": allowed to send to, receive from and delete from both queues.
+      # -- Secret with "accessKey" and "secretKey", read by the backend: allowed to send to both queues
+      # (and to receive from and delete from them when relayExistingSecret is empty).
       existingSecret: ""
       # -- The maxReceiveCount of your queues' redrive policy: the chart checks the job settings against it.
       maxReceiveCount: 5
@@ -397,6 +398,10 @@ transcoding:
       # (the key needs GetQueueAttributes on them). Empty: not watched.
       transcodeDeadLetterQueueUrl: ""
       mergeDeadLetterQueueUrl: ""
+      # -- Optional Secret with "accessKey" and "secretKey" for the relays next to the workers: allowed to
+      # receive from and delete from both queues. Empty = the relays use existingSecret. Lets the backend's
+      # key only send (infra/scaleway/queues makes both).
+      relayExistingSecret: ""
   # -- How the backend paces jobs. The chart refuses values that do not fit the queue.
   jobs:
     # -- TRANSCODING_LEASE_SECONDS and RECORDING_MERGE_LEASE_SECONDS: a claimed job is its worker's for
@@ -436,6 +441,9 @@ transcoding:
     resources:
       requests: { cpu: 1000m, memory: 1Gi }
       limits: { cpu: 4000m, memory: 4Gi }
+    # -- Where the workers run, e.g. nodes with more CPU and disk. Empty = the chart's nodeSelector and tolerations.
+    nodeSelector: {}
+    tolerations: []
   merge:
     # -- A worker that joins the segments of a recorded live into one video. Without it, merging answers 503.
     enabled: true
@@ -448,6 +456,9 @@ transcoding:
     resources:
       requests: { cpu: 1000m, memory: 1Gi }
       limits: { cpu: 4000m, memory: 4Gi }
+    # -- Empty = the chart's nodeSelector and tolerations.
+    nodeSelector: {}
+    tolerations: []
 
 # -- Automatic French subtitles (Whisper) for uploaded videos, in a nightly batch, and the search in
 # their text. Needs transcoding.enabled (the workers extract the audio) and an https

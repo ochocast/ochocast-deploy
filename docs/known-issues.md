@@ -44,7 +44,9 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
   auditable separately) but each can read and write every bucket of the project, the other
   environment's included (confirmed on a real account, 2026-10-12). For real isolation, deploy
   one Scaleway project per environment. The same holds for the shared database instance: one
-  instance per environment isolates them fully.
+  instance per environment isolates them fully. The same again for Queues: a Queues key
+  (`infra/scaleway/queues`) reaches every queue of its project, so staging's backend key could
+  send to production's queues.
 
 ## Not tested
 
@@ -59,8 +61,12 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
   routes and firewall rule are rendered and checked, not run. Live streaming and recording are tested
   on Compose (`tests/live.sh`) and on k3s (`tests/k3d.sh`, worker pods, one node). Live streaming
   was also tested on one real machine (`infra/onprem`, OBS over a VPN), before this recording flow.
-- `cluster/` and `sfu-support/` against a real Scaleway account. `datastores/` was applied on
-  2026-10-12 before 0.3 added the Keycloak databases. `cluster/` stopped at the quota of a
+- `cluster/`, `queues/` and `sfu-support/` against a real Scaleway account (`queues/` is checked by
+  `tofu test` with a mocked provider). The relay's receive-only key must also delete messages and
+  change their visibility: the team's serverless triggers delete with such a key, the visibility
+  change is not verified. The worker sizing of `cluster/` is computed from the chart's requests
+  (`infra/scaleway/README.md`, "Sizing"), not measured. `datastores/` was applied on 2026-10-12
+  before 0.3 added the Keycloak databases. `cluster/` stopped at the quota of a
   brand-new account (`DEV1-M` at 0): new accounts may need a quota increase first.
 - The 0.3 platform (`infra/scaleway/platform/install.sh`: Traefik, metrics-server, Scaleway CSI,
   kube-prometheus-stack) has been rendered with each chart's pinned version, not installed on a
