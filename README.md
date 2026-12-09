@@ -201,6 +201,12 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   configurations); `tests/scripts.sh` runs the queue relay against a fake SQS over the chart's
   generated TLS (delete on 2xx/4xx, retry on 5xx, SigV4) and the worker controller against a fake
   Kubernetes API. Not yet run end to end in a cluster (known issues).
+- **Transcoding and subtitles on Compose, on 2026-12-09** (`tests/media-compose.sh`, `media.yml`,
+  against the application's `main`, in CI `media-compose-e2e`): over HTTPS with Caddy's internal
+  CA, a French speech video uploaded in 3 parts is transcoded (3 HLS renditions served through the
+  API), the subtitle batch runs Whisper `tiny` and the WebVTT is served with its cues; internal
+  services only over HTTPS on unpublished ports, every media container non-root, read-only, without
+  capabilities. Merging is not run (no live recorded with the add-on).
 - **Infrastructure contract (0.5), on 2026-12-03:** `contract/check.py` passes against the
   application's `main`; it fails on an unknown setting, image or extension.
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
