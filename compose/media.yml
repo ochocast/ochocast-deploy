@@ -1,0 +1,286 @@
+# Media add-on: transcoding of uploaded videos (HLS renditions), merging of recorded live segments,
+# and French subtitles made by Whisper every night.
+#   docker compose -f docker-compose.yml -f media.yml up -d --build          (add -f sfu.yml for lives)
+# Needs OCHOCAST_SCHEME=https and OCHOCAST_PUBLIC_PORT=443 in .env: the application only sends jobs,
+# accepts their results and downloads audio over HTTPS. On *.localhost Caddy signs the site with its
+# internal CA (trust it, compose/README.md); on a server, Let's Encrypt as usual.
+# The same components as the chart (transcoding, transcription): a queue, two FFmpeg workers each fed
+# by a relay, and the Whisper worker. Caddy serves the internal ones over HTTPS (media/media.caddy).
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-ffmpeg-env: &ffmpeg-env
+  # Production checks: HTTPS backend callbacks, 32-character job secrets.
+  NODE_ENV: production
+  PORT: "8080"
+  # Results go to the public site, through Caddy, like the chart's workers through the ingress.
+  TRANSCODING_BACKEND_URL: https://${OCHOCAST_HOST}/api
+  TRANSCODING_DISPATCH_SECRET: ${TRANSCODING_DISPATCH_SECRET:?run ./gen-secrets.sh}
+  TRANSCODING_CALLBACK_SECRET: ${TRANSCODING_CALLBACK_SECRET:?run ./gen-secrets.sh}
+  STOCK_SERVER_URL: https://s3.${OCHOCAST_HOST}
+  STOCK_REGION: us-east-1
+  STOCK_CLIENT_ID: ochocast
+  STOCK_SECRET: ${S3_SECRET_KEY}
+  STOCK_MEDIA_BUCKET: media
+  STOCK_MINIATURE_BUCKET: miniature
+  TRANSCODING_WORK_DIR: /work/transcoding
+  FFMPEG_THREADS: ${FFMPEG_THREADS:-2}
+  # Caddy's internal CA, on top of the public ones (the site on *.localhost).
+  NODE_EXTRA_CA_CERTS: /etc/ochocast-ca/root.crt
+
+x-relay-env: &relay-env
+  QUEUE_REGION: elasticmq
+  # ElasticMQ checks no credentials; the relay signs its calls anyway (SigV4), like for any SQS.
+  QUEUE_ACCESS_KEY: ochocast
+  QUEUE_SECRET_KEY: ${TRANSCODING_QUEUE_SECRET_KEY:?run ./gen-secrets.sh}
+  QUEUE_CA_FILE: /etc/ochocast-ca/root.crt
+
+services:
+  # One-shot: checks the site is https, copies the root certificate of Caddy's internal CA (not its
+  # key) to the volume the other containers trust, and gives the work volumes to the workers' user.
+  media-init:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    environment:
+      OCHOCAST_SCHEME: ${OCHOCAST_SCHEME}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ "$$OCHOCAST_SCHEME" != https ]; then
+          echo "media.yml needs OCHOCAST_SCHEME=https and OCHOCAST_PUBLIC_PORT=443 in .env (compose/README.md)" >&2
+          exit 1
+        fi
+        root=/caddy/caddy/pki/authorities/local/root.crt
+        n=0
+        until [ -s "$$root" ]; do
+          n=$$((n + 1)); [ "$$n" -le 60 ] || { echo "Caddy created no internal CA in 60 s" >&2; exit 1; }
+          sleep 1
+        done
+        cp "$$root" /ca/root.crt
+        # Python reads one CA file: the public CAs plus Caddy's.
+        cat /etc/ssl/certs/ca-certificates.crt "$$root" > /ca/bundle.crt
+        chmod 644 /ca/root.crt /ca/bundle.crt
+        chown 1000:1000 /work/transcode /work/merge /work/transcript /models
+        echo "internal CA exported"
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - caddy_data:/caddy:ro
+      - internal_ca:/ca
+      - transcode_work:/work/transcode
+      - merge_work:/work/merge
+      - transcript_work:/work/transcript
+      - whisper_models:/models
+    depends_on:
+      caddy:
+        condition: service_started
+
+  # The job queues (SQS API, in memory). Only Caddy reaches it, on the "media" network.
+  queue:
+    <<: *hardened
+    image: softwaremill/elasticmq-native:1.7.1@sha256:e4580ab9ad1bd5cd37b4ba04911bc5ccc8cd2d9ab4de56ece65acee71c24e05c
+    user: "65534:65534"
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./media/elasticmq.conf:/opt/elasticmq.conf:ro
+    networks:
+      - media
+    deploy:
+      resources:
+        limits: { memory: 256m }
+
+  # FFmpeg worker: encodes one uploaded video at a time into HLS renditions and extracts its audio.
+  ffmpeg-transcode:
+    <<: *hardened
+    build: ${OCHOCAST_SRC}/ffmpegServer
+    image: ochocast-ffmpeg-worker:local
+    user: "1000:1000"
+    environment:
+      <<: *ffmpeg-env
+      FFMPEG_WORKER_MODE: transcode
+      # Longest source encoded, in seconds. Longer videos play from their source when browsers can read it.
+      TRANSCODING_MAX_DURATION_SECONDS: ${TRANSCODING_MAX_DURATION_SECONDS:-1200}
+    tmpfs:
+      - /tmp
+    volumes:
+      - transcode_work:/work/transcoding
+      - internal_ca:/etc/ochocast-ca:ro
+    # It stops taking jobs on SIGTERM; a job cut short is retried.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 4g }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+
+  # Pulls one job at a time from the queue and posts it to the worker, as a serverless trigger would
+  # (the chart's files/queue-relay.py; media/queue-relay.py is the same file).
+  transcode-relay:
+    <<: *hardened
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    user: "65534:65534"
+    command: ["python3", "-u", "/relay/queue-relay.py"]
+    environment:
+      <<: *relay-env
+      QUEUE_URL: https://caddy:8443/000000000000/transcode
+      WORKER_URL: http://ffmpeg-transcode:8080/
+    volumes:
+      - ./media/queue-relay.py:/relay/queue-relay.py:ro
+      - internal_ca:/etc/ochocast-ca:ro
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 64m }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+      ffmpeg-transcode:
+        condition: service_started
+
+  # The same image in merge mode: joins the segments of a recorded live (sfu.yml) into one video.
+  ffmpeg-merge:
+    <<: *hardened
+    image: ochocast-ffmpeg-worker:local
+    user: "1000:1000"
+    environment:
+      <<: *ffmpeg-env
+      FFMPEG_WORKER_MODE: merge
+      # Total size of the segments of one merge, in bytes. The work volume needs about twice that.
+      TRANSCODING_MAX_SOURCE_BYTES: ${MERGE_MAX_SOURCE_BYTES:-16000000000}
+    tmpfs:
+      - /tmp
+    volumes:
+      - merge_work:/work/transcoding
+      - internal_ca:/etc/ochocast-ca:ro
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 4g }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+
+  merge-relay:
+    <<: *hardened
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    user: "65534:65534"
+    command: ["python3", "-u", "/relay/queue-relay.py"]
+    environment:
+      <<: *relay-env
+      QUEUE_URL: https://caddy:8443/000000000000/merge
+      WORKER_URL: http://ffmpeg-merge:8080/
+    volumes:
+      - ./media/queue-relay.py:/relay/queue-relay.py:ro
+      - internal_ca:/etc/ochocast-ca:ro
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 64m }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+      ffmpeg-merge:
+        condition: service_started
+
+  # Whisper on CPU, always on (its model stays in memory). The backend sends it each video's audio as
+  # a pre-signed URL of s3.<host>, which it only downloads over HTTPS.
+  transcript:
+    <<: *hardened
+    build:
+      context: ${OCHOCAST_SRC}/ffmpegServer
+      dockerfile: Dockerfile.transcript
+      target: cpu
+    image: ochocast-transcript:local
+    user: "1000:1000"
+    environment:
+      NODE_ENV: production
+      TRANSCRIPT_PORT: "8080"
+      TRANSCRIPT_API_KEY: ${TRANSCRIPT_API_KEY:?run ./gen-secrets.sh}
+      TRANSCRIPT_ALLOWED_AUDIO_HOSTS: s3.${OCHOCAST_HOST}
+      # tiny, base, small, medium, large-v3: bigger is slower and better. "small" takes about real time on CPU.
+      LOCAL_WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      # Downloaded from Hugging Face on the first start (about 500 MB for "small"), kept on the volume.
+      WHISPER_MODEL_CACHE: /models
+      HF_HOME: /models/huggingface
+      HOME: /tmp
+      # The audio of a video is written here while it is transcribed (up to 512 MB).
+      TMPDIR: /work
+      SSL_CERT_FILE: /etc/ochocast-ca/bundle.crt
+      REQUESTS_CA_BUNDLE: /etc/ochocast-ca/bundle.crt
+    tmpfs:
+      - /tmp
+    volumes:
+      - whisper_models:/models
+      - transcript_work:/work
+      - internal_ca:/etc/ochocast-ca:ro
+    healthcheck:
+      # 503 while the model loads, 500 if it failed.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      start_period: 15m
+      retries: 3
+    deploy:
+      resources:
+        limits: { memory: 4g }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+
+  caddy:
+    environment:
+      WORKER_CONTROL_TOKEN: ${WORKER_CONTROL_TOKEN:?run ./gen-secrets.sh}
+    volumes:
+      - ./media/media.caddy:/etc/caddy/media/media.caddy:ro
+    networks:
+      - media
+
+  backend:
+    environment:
+      # The application's SQS client is named "scaleway"; it speaks the plain SQS query API.
+      TRANSCODING_QUEUE_PROVIDER: scaleway
+      TRANSCODING_QUEUE_ENDPOINT: https://caddy:8443
+      TRANSCODING_QUEUE_REGION: elasticmq
+      TRANSCODING_QUEUE_URL: https://caddy:8443/000000000000/transcode
+      TRANSCODING_QUEUE_ACCESS_KEY: ochocast
+      TRANSCODING_QUEUE_SECRET_KEY: ${TRANSCODING_QUEUE_SECRET_KEY:?run ./gen-secrets.sh}
+      TRANSCODING_DISPATCH_SECRET: ${TRANSCODING_DISPATCH_SECRET:?run ./gen-secrets.sh}
+      TRANSCODING_CALLBACK_SECRET: ${TRANSCODING_CALLBACK_SECRET:?run ./gen-secrets.sh}
+      # A job not claimed after this long lost its message (the queue keeps them in memory) and is sent
+      # again. Above what the queue may still deliver: 5 receives (maxReceiveCount) x 3900 s visibility.
+      TRANSCODING_REDISPATCH_AFTER_SECONDS: "21600"
+      RECORDING_MERGE_QUEUE_URL: https://caddy:8443/000000000000/merge
+      TRANSCRIPTION_ENABLED: "true"
+      TRANSCRIPTION_API_URL: https://caddy:8444
+      TRANSCRIPT_API_KEY: ${TRANSCRIPT_API_KEY:?run ./gen-secrets.sh}
+      WORKER_START_URL: https://caddy:8445/start
+      WORKER_STOP_URL: https://caddy:8445/stop
+      WORKER_CONTROL_TOKEN: ${WORKER_CONTROL_TOKEN:?run ./gen-secrets.sh}
+      # When the subtitle batch runs (cron syntax), in TRANSCRIPTION_TIMEZONE.
+      TRANSCRIPTION_CRON: ${TRANSCRIPTION_CRON:-0 2 * * *}
+      TRANSCRIPTION_TIMEZONE: ${TRANSCRIPTION_TIMEZONE:-Europe/Paris}
+      # Caddy's internal CA (queue, Whisper, the site on *.localhost), on top of the public ones.
+      NODE_EXTRA_CA_CERTS: /etc/ochocast-ca/root.crt
+    volumes:
+      - internal_ca:/etc/ochocast-ca:ro
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+
+networks:
+  # The queue's only network: no Internet, no other container than Caddy.
+  media:
+    internal: true
+
+volumes:
+  internal_ca:
+  transcode_work:
+  merge_work:
+  transcript_work:
+  whisper_models:

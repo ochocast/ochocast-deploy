@@ -67,6 +67,8 @@ jobs:
       - run: ./gen-secrets.sh
       - run: docker compose config --quiet
       - run: docker compose -f docker-compose.yml -f sfu.yml config --quiet
+      - run: docker compose -f docker-compose.yml -f media.yml config --quiet
+      - run: docker compose -f docker-compose.yml -f media.yml -f sfu.yml config --quiet
 
   compose-e2e:
     runs-on: ubuntu-latest
@@ -81,6 +83,18 @@ jobs:
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/compose.sh
       # Uses the backend image compose.sh just built.
       - run: tests/bootstrap.sh
+
+  # Transcoding, HLS playback and subtitles on Compose (media.yml), over HTTPS with Caddy's internal CA.
+  media-compose-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ochocast/ochocast
+          ref: main
+          path: ochocast-src
+      - run: OCHOCAST_SRC=$PWD/ochocast-src tests/media-compose.sh
 
   live-e2e:
     runs-on: ubuntu-latest

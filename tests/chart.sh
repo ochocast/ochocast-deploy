@@ -38,6 +38,14 @@ grep -q 'name: db-migrate' <<<"$out" && grep -q 'command: \["node", "dist/main.j
   && ok "migrations in an init container under a lock, not at backend start" || bad "db-migrate missing"
 cmp -s files/db-bootstrap.sh ../../compose/backend/db-bootstrap.sh && ok "chart and compose use the same db-bootstrap.sh" || bad "db-bootstrap.sh copies differ"
 cmp -s files/ochocast-realm.json ../../compose/keycloak/ochocast-realm.json && ok "chart and compose import the same realm" || bad "ochocast-realm.json copies differ"
+cmp -s files/queue-relay.py ../../compose/media/queue-relay.py && ok "chart and compose (media.yml) use the same queue-relay.py" || bad "queue-relay.py copies differ"
+# Compose's queue keeps the chart's settings, and its backend waits longer than the queue may still deliver.
+receives=$(sed -n 's/^ *maxReceiveCount: \([0-9]*\)$/\1/p' values.yaml)
+[ "$(grep -c "maxReceiveCount = $receives$" ../../compose/media/elasticmq.conf)" = 2 ] \
+  && [ "$(grep -c 'defaultVisibilityTimeout = 3900 seconds' ../../compose/media/elasticmq.conf)" = 2 ] \
+  && grep -q 'defaultVisibilityTimeout = 3900 seconds' templates/queue.yaml \
+  && [ "$(sed -n 's/^ *TRANSCODING_REDISPATCH_AFTER_SECONDS: "\([0-9]*\)"$/\1/p' ../../compose/media.yml)" -gt $((receives * 3900)) ] \
+  && ok "compose queue settings match the chart; redispatch after the last delivery" || bad "compose queue settings differ from the chart"
 
 echo "[bundled Keycloak and recorder]"
 out=$(helm template t . -f examples/values-minimal.yaml)

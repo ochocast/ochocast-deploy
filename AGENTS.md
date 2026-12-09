@@ -51,7 +51,7 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
 
 | Answer to 1 | Follow | Values to start from |
 |---|---|---|
-| laptop | [`README.md`](README.md#try-it-on-your-computer) | `compose/env.example` (`gen-secrets.sh`) |
+| laptop (or one small server) | [`README.md`](README.md#try-it-on-your-computer) | `compose/env.example` (`gen-secrets.sh`); transcoding and subtitles: `compose/media.yml` |
 | one Linux machine | [`infra/onprem/README.md`](infra/onprem/README.md) | `charts/ochocast/examples/values-onprem.yaml` (filled by `deploy.sh`) |
 | existing Kubernetes | [`README.md`](README.md#quick-start-kubernetes), then [`docs/production.md`](docs/production.md) | `values-minimal.yaml`, `values-external.yaml`, the production file in `docs/production.md` |
 | Scaleway reference | [`infra/scaleway/README.md`](infra/scaleway/README.md) | `values-scaleway.yaml`, `infra/scaleway/gitops/environments/*` |

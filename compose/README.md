@@ -2,8 +2,9 @@
 
 Everything in Docker Compose: Caddy (reverse proxy, automatic HTTPS), frontend, backend,
 PostgreSQL, Keycloak, SeaweedFS (S3 storage; browsers upload videos to it directly), and optionally
-the SFU and the live recorder for live streaming. Videos play as uploaded: no transcoding.
-Images are built from a checkout of the Ochocast repository.
+the SFU and the live recorder for live streaming, and the media add-on (transcoding, merges of
+recorded lives, subtitles). Without it, videos play as uploaded. Images are built from a checkout of
+the Ochocast repository.
 
 ## On your computer
 
@@ -61,6 +62,50 @@ to the site's public URL, give the chart `sfu.webhookSecret.existingSecret` (thi
 A worker stopped by `docker compose stop` or an upgrade first waits for its lives to end (up to two
 hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 
+## Transcoding, merges and subtitles
+
+```bash
+docker compose -f docker-compose.yml -f media.yml up -d --build                # add -f sfu.yml for lives
+```
+
+Adds what the chart runs with `transcoding.enabled` and `transcription.enabled`: a job queue
+(ElasticMQ, in memory), two FFmpeg workers (uploads become HLS renditions; the segments of a
+recorded live are merged into one video), each fed by a relay, and the Whisper worker that writes
+French subtitles every night (`TRANSCRIPTION_CRON`, 02:00 by default). Always pass the same files to
+later `docker compose` commands. Needs more of the machine: 4 vCPU and 8 GB of memory, and disk for
+the renditions. `WHISPER_MODEL` in `.env` picks the model (`small` by default, downloaded on first
+start); the worker stays on and keeps it in memory (about 2 GB for `small`).
+
+**HTTPS everywhere.** The application only sends jobs, accepts their results and downloads audio
+over HTTPS, so this add-on needs `OCHOCAST_SCHEME=https` and `OCHOCAST_PUBLIC_PORT=443` in `.env`
+(`media-init` stops with that message otherwise):
+
+- **On a server**, nothing more: the site and `s3.<host>` get their Let's Encrypt certificates as
+  above.
+- **On your computer**, keep `OCHOCAST_HOST=ochocast.localhost`: Caddy signs `*.localhost` with its
+  own CA. Tell your system to trust it once, then restart the browser:
+
+  ```bash
+  docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ochocast-local-ca.crt
+  # macOS
+  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ochocast-local-ca.crt
+  # Linux (Chrome); Firefox: Settings > Certificates > Import
+  sudo cp ochocast-local-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
+  # Windows (administrator PowerShell)
+  certutil -addstore -f ROOT ochocast-local-ca.crt
+  ```
+
+  The CA lives in the `caddy_data` volume: `docker compose down -v` makes a new one.
+
+Internally, the queue and the Whisper worker are served by Caddy over HTTPS with that internal CA,
+on ports the machine does not publish (`media/media.caddy`, `https://caddy:8443` to `8445`).
+`media-init` copies the CA's root certificate (never its key) to a volume the backend, the workers
+and the relays trust. The queue is on a network of its own with Caddy. The new secrets come from
+`./gen-secrets.sh` (run it again on an existing `.env`). A job whose message was lost (the queue was
+restarted) is sent again after 6 hours (`TRANSCODING_REDISPATCH_AFTER_SECONDS`, above the queue's
+5 deliveries of 65 minutes). To make subtitles now rather than at night, set for example
+`TRANSCRIPTION_CRON=*/10 * * * *` and run the same `up -d` again.
+
 ## Administration
 
 - Keycloak admin console: http://localhost:8081/auth/admin, user `admin`, password
@@ -79,6 +124,7 @@ hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 |---|---|
 | `docker-compose.yml` | the platform |
 | `sfu.yml` | live streaming add-on |
+| `media.yml`, `media/` | transcoding, merges and subtitles add-on: queue settings, internal HTTPS routes, the chart's `queue-relay.py` (same file, checked by `tests/chart.sh`) |
 | `Caddyfile`, `sfu/sfu.caddy` | routes: `/` frontend, `/api` and `/socket.io` backend, `/auth` Keycloak, `s3.` storage, `sfu.` control plane |
 | `env.example`, `gen-secrets.sh` | settings and random passwords |
 | `keycloak/ochocast-realm.json` | realm with the `ochocast` (browser) and `nest-back` (API) clients |
