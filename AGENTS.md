@@ -38,6 +38,7 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
 5. **Storage**: an S3-compatible service (endpoint, region, access key in a Secret, 4 or 5 bucket
    names), or SeaweedFS in the cluster [`infra/onprem` does it].
 6. **Login**: bundled Keycloak [default], or their identity provider (OIDC issuer URL, two clients).
+   The e-mail addresses of the application's administrators (`admins`, Compose `ADMIN_EMAILS`).
 7. **Live streaming**: none; worker pods in the cluster [`sfu.mode=kubernetes`, nodes with public
    IPs and an open UDP range]; worker VMs on Scaleway [`sfu.mode=scaleway`]; their own SFU.
    Recording lives [yes with live streaming]. A TURN relay if viewers sit behind strict firewalls.
@@ -108,6 +109,10 @@ Report each item as passed or failed, with what you saw:
 
 1. `helm test` passes (or `infra/onprem/smoke.sh`, or `tests/compose.sh` for Compose).
 2. A user signs in (create one in the Keycloak admin console; `helm status` says how to reach it).
+   Ask the person for the administrators' e-mail addresses and set `admins` (Compose:
+   `ADMIN_EMAILS`, on-premises: `ADMIN_EMAILS=... infra/onprem/deploy.sh`): within 5 minutes of
+   signing in, that user also sees the site's administration (the last job of the CronJob
+   `<release>-admins` logs `<e-mail> is now an administrator`).
 3. A video uploaded from the site plays back. With transcoding: its status reaches `ready` and it
    has renditions (`kubectl logs deploy/ochocast-ffmpeg-transcode -c worker`).
 4. Live streaming: a WHIP publish (OBS or `ffmpeg`, the URL is on the track's settings page) is

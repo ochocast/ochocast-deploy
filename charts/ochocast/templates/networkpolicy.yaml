@@ -99,7 +99,7 @@ spec:
   podSelector:
     matchExpressions:
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [backend, keycloak, recorder, sfu-controlplane, backup, ffmpeg-transcode, ffmpeg-merge, transcript, transcript-recovery] }
+      - { key: app.kubernetes.io/component, operator: In, values: [backend, keycloak, recorder, sfu-controlplane, backup, admins, ffmpeg-transcode, ffmpeg-merge, transcript, transcript-recovery] }
   policyTypes: [Egress]
   egress:
     - ports:

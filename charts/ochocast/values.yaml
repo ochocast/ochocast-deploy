@@ -5,6 +5,11 @@
 # -- REQUIRED. Public hostname. The frontend is served on /, the API on /api, the chat on /socket.io.
 host: ""
 
+# -- E-mail addresses of the application's administrators (site configuration, deleting any video,
+# search over every video). Each one gets the role within 5 minutes of its first sign-in, from a
+# small CronJob (files/admins.sql). Removing an address demotes nobody: do it in the database.
+admins: []
+
 image:
   # -- Registry holding the application's images. The default is the images this repository builds
   # from github.com/ochocast/ochocast; set your own if you build them (docs/operations.md, "Images").

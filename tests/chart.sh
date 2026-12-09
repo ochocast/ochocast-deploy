@@ -208,6 +208,21 @@ for e in staging production; do
     && ok "$e GitOps values render with no generated Secret (Argo CD)" || bad "$e GitOps values"
 done
 
+echo "[administrators]"
+helm template t . -f examples/values-minimal.yaml | contains 'name: t-ochocast-admins$' && bad "admins job without admins" || ok "no admins job unless admins are listed"
+for f in values-minimal values-external; do
+  out=$(helm template t . -f examples/$f.yaml --set 'admins={alice@example.org,bob@example.org}' --set networkPolicy.enabled=true)
+  job=$(workload "$out" CronJob t-ochocast-admins)
+  grep -q 'name: ADMIN_EMAILS, value: "alice@example.org,bob@example.org"' <<<"$job" \
+    && grep -q 'psql -X -tA -v ON_ERROR_STOP=1 -v emails="$ADMIN_EMAILS" -f /sql/admins.sql' <<<"$job" \
+    && grep -q 'readOnlyRootFilesystem: true' <<<"$job" \
+    && grep -A1 'app.kubernetes.io/component, operator: In' <<<"$out" | grep -q 'backup, admins' \
+    && ok "$f: listed e-mails promoted by a CronJob, as the application's database user" || bad "$f: admins CronJob"
+done
+grep -q 'name: PGHOST, value: "db.example.org"' <<<"$job" && grep -q "key: password" <<<"$job" \
+  && ok "admins job uses the external database" || bad "admins job database settings"
+cmp -s files/admins.sql ../../compose/postgres/admins.sql && ok "chart and compose run the same admins.sql" || bad "admins.sql copies differ"
+
 echo "[transcoding and transcription]"
 out=$(helm template t . -f examples/values-onprem.yaml)
 for w in queue ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
@@ -288,6 +303,7 @@ refuse "sfu.mode=kubernetes needs"     --set sfu.mode=kubernetes
 refuse "goes past port 65535"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.iceUdpPortMin=65500
 refuse "minReplicas is above"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.autoscaling.minReplicas=5
 refuse "does not match pattern"        --set ingress.publicPort=https
+refuse "does not match pattern"        --set 'admins={alice}'
 refuse "sfu.turn needs sfu.mode kubernetes or scaleway" --set 'sfu.turn.urls={turn:t.example.org:3478}' --set sfu.turn.existingSecret=turn
 refuse "sfu.turn.urls needs sfu.turn.existingSecret" -f examples/values-onprem.yaml --set 'sfu.turn.urls={turn:t.example.org:3478}'
 refuse "does not match pattern"        -f examples/values-onprem.yaml --set 'sfu.turn.urls={t.example.org:3478}' --set sfu.turn.existingSecret=turn

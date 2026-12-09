@@ -67,6 +67,10 @@ hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
   `KEYCLOAK_ADMIN_PASSWORD` from `.env`. Neither the console nor the `master` realm (admin
   logins) is reachable through the public site. From
   another machine: `ssh -L 8081:localhost:8081 <server>`.
+- Application administrators (site configuration, deleting any video): their e-mail addresses in
+  `ADMIN_EMAILS` (comma-separated) in `.env`, then `docker compose up -d admins`. Each gets the role
+  within 5 minutes of its first sign-in (`docker compose logs admins`). Removing an address demotes
+  nobody: `docker compose exec postgres psql -U ochocast -c "UPDATE user_entity SET role = 'user' WHERE email = '...'"`.
 - Logs: `docker compose logs -f backend`.
 - Backups: the `backup` service dumps every database (application and Keycloak) once a day into
   `./backups`, kept `BACKUP_RETENTION_DAYS` days. Files are in the volume `ochocast_s3_data`.

@@ -179,6 +179,17 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   schema and removes it. If any other table holds rows by then (a restore, for example), or cannot be
   read, it is refused the same way.
 
+## Administrators
+
+The application's administrators (site configuration, deleting any video, search over every
+video) are the users whose row in `user_entity` has `role = 'admin'`; the backend creates every
+user as `user` at the first sign-in. List their e-mail addresses in `admins` (Compose:
+`ADMIN_EMAILS`): a CronJob of the release (`<release>-admins`, every 5 minutes, Compose: the
+`admins` service) runs `files/admins.sql` as the application's database user and promotes those
+that have signed in. It compares the addresses without case, only promotes, and touches no other
+row: to remove an administrator, take the address out of the list, then
+`UPDATE user_entity SET role = 'user' WHERE email = '...'`.
+
 ## Moving existing data
 
 The databases are small: almost all the volume is video in the media bucket. Copy the buckets

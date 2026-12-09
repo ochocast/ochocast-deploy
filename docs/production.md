@@ -36,6 +36,8 @@ oidc:
     smtp: { host: smtp.example.com, from: no-reply@example.com, existingSecret: ochocast-smtp }
     database: { host: ..., name: keycloak, username: keycloak, existingSecret: ochocast-keycloak-db }
 
+admins: [you@example.com]       # the application's administrators, by e-mail
+
 frontend: { replicas: 2 }
 backend: { replicas: 2 }         # or autoscaling.enabled
 redis: { mode: bundled }         # or external, for the chat between backend replicas

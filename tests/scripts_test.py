@@ -238,6 +238,63 @@ class WorkerControl(unittest.TestCase):
         self.assertEqual(FakeKubernetes.patches[1][3], {"spec": {"replicas": 0}})
 
 
+def postgres_bin():
+    """Directory of initdb, pg_ctl and psql: on PATH, or a Debian/Ubuntu cluster package (CI runners)."""
+    import glob
+    import shutil
+    if shutil.which("initdb") and shutil.which("pg_ctl"):
+        return os.path.dirname(shutil.which("initdb"))
+    found = sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb"))
+    return os.path.dirname(found[-1]) if found else None
+
+
+@unittest.skipUnless(postgres_bin(), "PostgreSQL server binaries not installed")
+class Admins(unittest.TestCase):
+    """files/admins.sql promotes the listed e-mails once their user row exists, and nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.bin = postgres_bin()
+        cls.dir = tempfile.mkdtemp(prefix="pg", dir=os.environ["TMP_DIR"])
+        env = dict(os.environ, LC_ALL="C", LANG="C")
+        subprocess.run([f"{cls.bin}/initdb", "-D", f"{cls.dir}/data", "-U", "postgres", "-A", "trust", "--no-locale"],
+                       check=True, capture_output=True, env=env)
+        subprocess.run([f"{cls.bin}/pg_ctl", "-D", f"{cls.dir}/data", "-w", "-l", f"{cls.dir}/log", "-o",
+                        f"-k {cls.dir} -c listen_addresses=''", "start"], check=True, capture_output=True, env=env)
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run([f"{cls.bin}/pg_ctl", "-D", f"{cls.dir}/data", "-m", "immediate", "stop"], capture_output=True)
+
+    def psql(self, *args):
+        psql = f"{self.bin}/psql" if os.path.exists(f"{self.bin}/psql") else "psql"
+        run = subprocess.run([psql, "-h", self.dir, "-U", "postgres", "-X", "-v", "ON_ERROR_STOP=1", *args],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def admins(self, emails):
+        return self.psql("-v", f"emails={emails}", "-f", f"{FILES}/admins.sql")
+
+    def test_promotes_listed_users_only_and_never_demotes(self):
+        self.assertIn("no user table yet", self.admins("a@example.org"))
+        self.psql("-c", "CREATE TABLE user_entity (id serial, email varchar UNIQUE NOT NULL, role varchar NOT NULL);"
+                        "INSERT INTO user_entity (email, role) VALUES ('A@example.org', 'user'), ('b@example.org', 'user'),"
+                        " ('c@example.org', 'admin'), ('d@example.org'' OR 1=1', 'user'), ('a@example.org.evil', 'user')")
+        out = self.admins(" a@example.org , c@example.org,later@example.org,'); DROP TABLE user_entity; --")
+        self.assertIn("A@example.org is now an administrator", out)
+        self.assertNotIn("c@example.org is now", out, "an administrator already is one: no update")
+        out = self.admins("a@example.org")
+        self.assertNotIn("is now an administrator", out, "a second run changes nothing")
+        self.assertEqual(self.psql("-tA", "-c", "SELECT email, role FROM user_entity ORDER BY id").split(), [
+            "A@example.org|admin", "b@example.org|user", "c@example.org|admin", "d@example.org'", "OR",
+            "1=1|user", "a@example.org.evil|user"])
+        self.admins("")
+        self.assertEqual(self.psql("-tA", "-c", "SELECT count(*) FROM user_entity WHERE role = 'admin'").strip(), "2",
+                         "removing an address from the list demotes nobody")
+
+
 class ContractCheck(unittest.TestCase):
     """contract/check.py finds the settings an application source reads, however it reads them."""
 

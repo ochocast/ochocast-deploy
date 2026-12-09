@@ -16,7 +16,9 @@ helm test ochocast -n ochocast
 ```
 
 Self sign-up is off: create the first accounts in the Keycloak admin console (`helm status`
-prints how to reach it), or connect your company's identity provider. For a production install,
+prints how to reach it), or connect your company's identity provider. List the application's
+administrators in `admins` (e-mail addresses): each gets the role within 5 minutes of its first
+sign-in, and nobody is ever demoted by the chart. For a production install,
 follow [`docs/production.md`](../../docs/production.md). Upgrading: [`docs/upgrading.md`](../../docs/upgrading.md)
 (always `helm upgrade --reset-then-reuse-values`, never `--reuse-values`).
 

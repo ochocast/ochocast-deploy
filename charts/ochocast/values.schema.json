@@ -8,6 +8,7 @@
   },
   "properties": {
     "host": { "$ref": "#/definitions/hostname" },
+    "admins": { "type": "array", "items": { "type": "string", "pattern": "^[^@\\s,]+@[^@\\s,]+$" } },
     "image": {
       "type": "object",
       "required": ["registry"],
