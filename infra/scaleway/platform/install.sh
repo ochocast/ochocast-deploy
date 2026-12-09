@@ -2,7 +2,8 @@
 # Installs the cluster platform, pinned: Traefik (ingress, replaces the retired ingress-nginx),
 # cert-manager, Sealed Secrets, metrics-server (for the autoscalers), the Scaleway CSI driver
 # (StorageClass scw-bssd, so databases, recordings and SFU state survive restarts), Argo CD, and
-# optionally kube-prometheus-stack (Prometheus, Alertmanager, Grafana) for the chart's alerts.
+# optionally kube-prometheus-stack (Prometheus, Alertmanager, Grafana) for the chart's alerts, the
+# Let's Encrypt issuer and the private CA of the environments' internal HTTPS.
 # Usage: ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml \
 #        CSI_SCW_ACCESS_KEY=... CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... [CSI_SCW_ZONE=fr-par-1] \
 #        [MONITORING=1] ./install.sh
@@ -63,6 +64,8 @@ kubectl apply -n argocd --server-side \
   -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml"
 
 sed "s|ACME_EMAIL|${ACME_EMAIL}|" cluster-issuer.yaml | kubectl apply -f -
+# Private CA for each environment's internal HTTPS (chart internalTLS, see internal-ca.yaml).
+kubectl apply -f internal-ca.yaml
 
 echo
 echo "Platform ready. Back up the Sealed Secrets key now (you need it to restore the cluster):"

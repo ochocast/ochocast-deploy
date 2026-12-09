@@ -77,14 +77,16 @@ you leave their `existingSecret` empty; set them yourself under Argo CD or `helm
 | `recording-shared-secret` (recording on; generated unless you run the recorder yourself) | `secret` | `RECORDING_SHARED_SECRET`, shared by the backend and the recorder, copied to each worker VM with `sfu.mode=scaleway` (`recorder.sharedSecret.existingSecret`) |
 | `sfu-webhook-secret` (recording on; generated unless `sfu.mode=external`) | `secret` | `SFU_WEBHOOK_SECRET`, shared by the backend and the SFU workers, copied to each worker VM with `sfu.mode=scaleway` (`sfu.webhookSecret.existingSecret`) |
 | redis URL (`redis.mode=external` only) | `url` | `redis://[:password@]host:6379` (`redis.external.existingSecret`) |
-| `<release>-transcoding` (transcoding on, generated) | `dispatchSecret`, `callbackSecret`, `accessKey`, `secretKey` | the two job secrets (32+ characters) shared by the backend and the FFmpeg workers, and the bundled queue's key pair (`transcoding.existingSecret`) |
-| `ochocast-queue` (`transcoding.queue.mode=external` only) | `accessKey`, `secretKey` | key pair of your SQS queues (`transcoding.queue.external.existingSecret`) |
+| `<release>-transcoding` (transcoding on, generated) | `dispatchSecret`, `callbackSecret`, `accessKey`, `secretKey` | the two job secrets (32+ characters) shared by the backend and the FFmpeg workers, and the bundled queue's key pair: with an external queue, only the two job secrets (`transcoding.existingSecret`) |
+| `ochocast-queue` (`transcoding.queue.mode=external` only) | `accessKey`, `secretKey` | key pair the backend sends jobs with, to both queues; also the relays' when `ochocast-queue-relay` is not given (`transcoding.queue.external.existingSecret`; `infra/scaleway/queues` output `backend_keys`: send only) |
+| `ochocast-queue-relay` (external queue, optional) | `accessKey`, `secretKey` | key pair the relays next to the FFmpeg workers receive and delete jobs with (`transcoding.queue.external.relayExistingSecret`; `infra/scaleway/queues` output `relay_keys`: receive only) |
 | `<release>-transcription` (subtitles on, generated) | `apiKey`, `controlToken` | `TRANSCRIPT_API_KEY` (backend to Whisper worker) and `WORKER_CONTROL_TOKEN` (backend to its controller), 32+ characters (`transcription.existingSecret`) |
-| `<release>-internal-tls` (bundled queue or subtitles on, generated) | `tls.crt`, `tls.key`, `ca.crt` | the internal HTTPS certificate (`internalTLS.existingSecret`, below) |
+| `<release>-internal-tls` (bundled queue or subtitles on, generated) | `tls.crt`, `tls.key`, `ca.crt` | the internal HTTPS certificate (`internalTLS.existingSecret`, below; `infra/scaleway` has cert-manager write `ochocast-internal-tls`) |
 | `sfu-controlplane` (`sfu.mode=scaleway` only) | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID`, `TURN_SERVER`, `TURN_USERNAME`, `TURN_PASSWORD`, optional `SFU_REGISTRY_USERNAME`, `SFU_REGISTRY_PASSWORD` | all but the registry pair are outputs of `infra/scaleway/sfu-support`: a key limited to Instances in the SFU project |
 
 Create them however you like: `kubectl create secret`, Sealed Secrets (used by
-`infra/scaleway/gitops`), SOPS, External Secrets. With Sealed Secrets:
+`infra/scaleway/gitops`: [its README](../infra/scaleway/README.md), step 8, seals every one from the
+Terraform outputs), SOPS, External Secrets. With Sealed Secrets:
 
 ```bash
 kubectl create secret generic ochocast-s3 -n production \
@@ -135,14 +137,19 @@ spec:
     - <release>-transcript-control
 ```
 
-cert-manager writes `ca.crt` next to `tls.crt` and `tls.key`, as the chart expects. Use the service
+cert-manager writes `ca.crt` next to `tls.crt` and `tls.key`, as the chart expects. `infra/scaleway`
+does the same with one CA for the cluster (a `ClusterIssuer` named `ochocast-internal`,
+`platform/internal-ca.yaml`) and a Certificate per environment (`gitops/environments/<env>/sealed/internal-tls.yaml`).
+Give the certificate a long life (the chart's own lasts ten years): the TLS sidecars read it when
+they start. Use the service
 names `helm template` prints (`kind: Service`); the release's namespace forms
 (`<name>.<namespace>.svc`) are not needed, the pods call the short names.
 
 ## Transcoding and subtitles
 
 - Jobs waiting in a queue: `kubectl logs deploy/<release>-ffmpeg-transcode -c relay`. A
-  job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`).
+  job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`; with
+  `infra/scaleway/queues`, `ochocast-<env>-transcode-dead` and `ochocast-<env>-merge-dead`).
 - Run a subtitle batch now instead of waiting for the night: start the worker
   (`kubectl scale deploy/<release>-transcript --replicas=1`), or change
   `transcription.schedule`. The backend stops it after the batch; the recovery job stops it if the

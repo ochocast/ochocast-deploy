@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        module: [cluster, datastores, sfu-support, modules/sfu-worker-security-group]
+        module: [cluster, datastores, queues, sfu-support, modules/sfu-worker-security-group]
     defaults:
       run:
         working-directory: infra/scaleway/${{ matrix.module }}

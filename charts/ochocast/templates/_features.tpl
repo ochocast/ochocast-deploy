@@ -57,6 +57,15 @@ IfNotPresent
 {{- end -}}
 {{- end -}}
 
+{{/* The relays' key pair: their own (receive only) when given, else the backend's. */}}
+{{- define "ochocast.queue.relaySecretName" -}}
+{{- if and (not (include "ochocast.queue.bundled" .)) .Values.transcoding.queue.external.relayExistingSecret -}}
+{{- .Values.transcoding.queue.external.relayExistingSecret -}}
+{{- else -}}
+{{- include "ochocast.queue.secretName" . -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ochocast.transcoding.backendUrl" -}}
 {{- if .Values.transcoding.backendUrl -}}
 {{- trimSuffix "/" .Values.transcoding.backendUrl -}}

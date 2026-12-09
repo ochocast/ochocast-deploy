@@ -211,7 +211,8 @@
                 "region": { "type": "string" },
                 "transcodeQueueUrl": { "type": "string" },
                 "mergeQueueUrl": { "type": "string" },
-                "existingSecret": { "type": "string" }
+                "existingSecret": { "type": "string" },
+                "relayExistingSecret": { "type": "string" }
               }
             }
           }

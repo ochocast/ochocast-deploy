@@ -9,8 +9,13 @@ output "worker_ips" {
 }
 
 output "ingress_ips" {
-  description = "Point your DNS records here: every node serves 80/443 through ingress-nginx."
-  value       = concat(scaleway_instance_ip.controlplane[*].address, scaleway_instance_ip.worker[*].address)
+  description = "Point your DNS records here (or set dns_zone and dns_names): every node serves 80/443 through Traefik."
+  value       = local.ingress_ips
+}
+
+output "dns_records" {
+  description = "Names created in dns_zone (empty without dns_zone)."
+  value       = distinct([for r in scaleway_domain_record.ingress : r.fqdn])
 }
 
 output "node_cidrs" {

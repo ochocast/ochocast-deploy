@@ -1,6 +1,7 @@
-# Staging. Fill from the outputs of ../../../datastores and ../../../sfu-support.
-# The Secrets named below come from ./sealed (see docs/operations.md, "Secrets", at the repository root).
-# Argo CD renders with "helm template": every Secret the chart would generate is given here instead.
+# Staging. Fill from the outputs of ../../../datastores, ../../../queues and ../../../sfu-support.
+# The Secrets named below come from ./sealed (../../../README.md, step 8, seals each one; their keys are
+# in docs/operations.md, "Secrets", at the repository root). Argo CD renders with "helm template":
+# every Secret the chart would generate is given here instead.
 host: staging.example.org
 
 # Images: the public ones this repository publishes (chart defaults), tag "contract-<N>": the newest
@@ -64,6 +65,51 @@ sfu:
     credentialsSecret: sfu-controlplane
     workerSecurityGroupId: 00000000-0000-0000-0000-000000000000
     managedTag: sfu-worker-staging
+
+# Same features as production, on smaller CPU requests and scratch disks: staging shares the worker
+# nodes with production's workers (../../../README.md, "Sizing").
+transcoding:
+  enabled: true
+  existingSecret: ochocast-transcoding   # keys: dispatchSecret, callbackSecret (random, 32+ characters)
+  queue:
+    mode: external
+    external:                            # queues output chart_values.staging
+      endpoint: https://sqs.mnq.fr-par.scaleway.com
+      region: fr-par
+      transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-transcode
+      mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-merge
+      existingSecret: ochocast-queue           # keys: accessKey, secretKey (queues output backend_keys: send only)
+      relayExistingSecret: ochocast-queue-relay  # keys: accessKey, secretKey (queues output relay_keys: receive only)
+  worker:
+    nodeSelector: { ochocast.io/media: "true" }
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+  merge:
+    nodeSelector: { ochocast.io/media: "true" }
+    # Lives of up to 8 GB of segments.
+    workDirSizeLimit: 20Gi
+    maxSourceBytes: "8000000000"
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+
+# French subtitles every night at 04:00, after production's 02:00 batch, and the search in their text.
+transcription:
+  enabled: true
+  schedule: "0 4 * * *"
+  existingSecret: ochocast-transcription  # keys: apiKey, controlToken (random, 32+ characters)
+  worker:
+    model: small
+    nodeSelector: { ochocast.io/media: "true" }
+    resources:
+      requests: { cpu: 1000m, memory: 2Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+
+# HTTPS between the backend and the subtitle worker and its controller: a cert-manager Certificate
+# (./sealed/internal-tls.yaml, signed by the platform's ochocast-internal ClusterIssuer) writes this Secret.
+internalTLS:
+  existingSecret: ochocast-internal-tls  # keys: tls.crt, tls.key, ca.crt
 
 ingress:
   className: traefik
