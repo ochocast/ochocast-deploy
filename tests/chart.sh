@@ -36,7 +36,11 @@ helm template t . -f examples/values-minimal.yaml --set objectStorage.partChecks
 grep -q 'port: 8080' <<<"$out" && ok "egress opens the recorder port from its URL" || bad "egress blocks the recorder on :8080"
 grep -q 'name: db-migrate' <<<"$out" && grep -q 'command: \["node", "dist/main.js"\]' <<<"$out" \
   && ok "migrations in an init container under a lock, not at backend start" || bad "db-migrate missing"
-cmp -s files/db-bootstrap.sh ../../compose/backend/db-bootstrap.sh && ok "chart and compose use the same db-bootstrap.sh" || bad "db-bootstrap.sh copies differ"
+for f in db-bootstrap.sh db-replay.js db-repair.js db-search-schema.js; do
+  cmp -s "files/$f" "../../compose/backend/$f" && ok "chart and compose use the same $f" || bad "$f copies differ"
+  grep -q "/$f:ro" ../../compose/docker-compose.yml && ok "compose mounts $f" || bad "compose does not mount $f"
+  grep -q "  $f: |" <<<"$out" && ok "the chart ships $f" || bad "$f missing from the chart's db-scripts"
+done
 cmp -s files/ochocast-realm.json ../../compose/keycloak/ochocast-realm.json && ok "chart and compose import the same realm" || bad "ochocast-realm.json copies differ"
 
 echo "[bundled Keycloak and recorder]"

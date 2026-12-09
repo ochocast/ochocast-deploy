@@ -41,9 +41,12 @@ not removed.
 
 Other changes you will see:
 
-- `db-migrate` creates the content search tables when the bootstrap skipped them (installs made
-  from an empty database with chart 0.4 have no search tables; the next rollout adds them). Then
-  rebuild the index once (operations, "Transcoding and subtitles").
+- An empty database is now built by the application's own migrations, as production was, instead of
+  from the entities with every migration marked as applied. Installs made from an empty database
+  with an older chart miss what only migrations create: the content search tables, the
+  `transcription_runtime` table (nightly subtitles) and some indexes. `db-migrate` creates them at
+  the next rollout (`db-search-schema.js`, `db-repair.js`), and logs each one; nothing else changes.
+  Then rebuild the search index once (operations, "Transcoding and subtitles").
 - With `transcoding.enabled`, new uploads are transcoded; videos uploaded before stay as they were.
   Merging recording segments works.
 - `image.pullPolicy` defaults to empty: `Always` for `contract-*` tags, `IfNotPresent` for the others.
