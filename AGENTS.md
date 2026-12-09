@@ -42,8 +42,11 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
 7. **Live streaming**: none; worker pods in the cluster [`sfu.mode=kubernetes`, nodes with public
    IPs and an open UDP range]; worker VMs on Scaleway [`sfu.mode=scaleway`]; their own SFU.
    Recording lives [yes with live streaming]. A TURN relay if viewers sit behind strict firewalls.
-8. **Transcoding and subtitles** [yes]: the bundled queue [default], or their SQS queues (Scaleway
-   Queues, AWS SQS) for durable jobs. Subtitles need 2 to 4 GB of memory during the nightly batch.
+8. **Transcoding and subtitles** [yes on `infra/onprem` and Scaleway, whose values turn them on; the
+   chart alone has both off; Compose has neither]: on the chart set `transcoding.enabled: true` and
+   `transcription.enabled: true` (both need `ingress.tls.enabled: true`). Then the bundled queue
+   [default], or their SQS queues (Scaleway Queues, AWS SQS) for durable jobs. Subtitles need 2 to
+   4 GB of memory during the nightly batch. Without them, videos play as uploaded.
 9. **How changes are applied**: `helm` by hand [default], or GitOps (Argo CD, `infra/scaleway/gitops`).
 10. **Images**: the public ones this repository publishes [default], or their own registry (then
     they build, [`docs/operations.md`](docs/operations.md#building-your-own)).
@@ -91,7 +94,21 @@ Ask for them when you reach them, with the exact command or page:
 
 ## 5. Install
 
-Follow the chosen path's README. For the chart:
+Follow the chosen path's README. For the chart, the values file carries the answers of section 1;
+the chart's defaults leave transcoding and subtitles off, so if the person said yes to item 8 it
+must contain:
+
+```yaml
+ingress:
+  tls:
+    enabled: true
+transcoding:
+  enabled: true      # bundled queue unless transcoding.queue.mode=external
+transcription:
+  enabled: true      # nightly subtitles; needs transcoding and an https objectStorage.endpoint
+```
+
+Then:
 
 ```bash
 kubectl create namespace ochocast

@@ -239,6 +239,11 @@ grep -q 'name: PGHOST, value: "db.example.org"' <<<"$job" && grep -q "key: passw
 cmp -s files/admins.sql ../../compose/postgres/admins.sql && ok "chart and compose run the same admins.sql" || bad "admins.sql copies differ"
 
 echo "[transcoding and transcription]"
+# The values AGENTS.md (section 5) tells an agent to add turn both on, and render.
+snippet=$(awk '/^## 5\. Install/{f=1} f&&/^```yaml/{g=1;next} g&&/^```/{exit} g' ../../AGENTS.md)
+out=$(helm template t . -f examples/values-minimal.yaml -f <(printf '%s\n' "$snippet") 2>&1)
+grep -q 'name: t-ochocast-ffmpeg-transcode$' <<<"$out" && grep -q 'name: t-ochocast-transcript$' <<<"$out" \
+  && ok "AGENTS.md's values for transcoding and subtitles render both" || bad "AGENTS.md's transcoding values: $(tail -1 <<<"$out")"
 out=$(helm template t . -f examples/values-onprem.yaml)
 for w in queue ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
   grep -q "^  name: t-ochocast-$w$" <<<"$out" || bad "no t-ochocast-$w"
