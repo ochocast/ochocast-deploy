@@ -36,10 +36,13 @@ covers these forms.
 or the contract change here:
 
 1. checks the commit against the contract;
-2. builds the seven images and publishes them as `sha-<12 characters of the commit>`, signed, with
-   SBOM and provenance, scanned by Trivy;
-3. installs the chart with them on a k3d cluster (`tests/k3d.sh`);
-4. moves `contract-N` to them.
+2. builds the seven images, each platform on a runner of its own architecture (amd64, arm64), and
+   publishes each one as `sha-<12 characters of the commit>`, signed, with SBOM and provenance, once
+   Trivy finds no fixable critical vulnerability in it. Each image is published on its own: one
+   failing its build or its scan does not hold back the others' `sha-` tags;
+3. installs the chart with them on a k3d cluster (`tests/k3d.sh`), only when all seven were
+   published;
+4. moves `contract-N` to them, only after that test.
 
 So `contract-N` is always the newest application build that fits this template and passed its tests.
 

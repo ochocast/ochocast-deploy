@@ -2,11 +2,15 @@
 
 ## Images
 
-This repository publishes seven images, built for amd64 and arm64 from the application's `main`
-(`.github/workflows/images.yml`, [`versions.md`](versions.md)):
+This repository publishes seven images, built for amd64 and arm64 (each on a runner of that
+architecture, no emulation) from the application's `main` (`.github/workflows/images.yml`,
+[`versions.md`](versions.md)):
 `ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,sfu-controlplane,sfu,live-recorder,ffmpeg-worker,transcript}`.
 Each commit is tagged `sha-<12 characters>`; `contract-<N>`, the chart's default, is the newest one that
-fits this template and passed its end-to-end test. They are the chart's defaults, so a plain install
+fits this template and passed its end-to-end test: an image whose scan fails still leaves the
+others published under `sha-`, but `contract-<N>` waits until all seven pass. The vulnerability
+database is downloaded once per run, from `mirror.gcr.io` or `ghcr.io`, retried, so a registry
+hiccup does not fail the scans. They are the chart's defaults, so a plain install
 needs no build, no registry of your own and no pull credentials, for the chart's pods as for the SFU
 worker VMs of `sfu.mode=scaleway`. Check with `tests/images.sh`: it fails when an image is private or
 missing for the chart's tag. A release tag is refused while it fails.
