@@ -197,7 +197,18 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
   `tests/chart.sh` (settings, internal HTTPS, the controller's narrow role, 8 refused
   configurations); `tests/scripts.sh` runs the queue relay against a fake SQS over the chart's
   generated TLS (delete on 2xx/4xx, retry on 5xx, SigV4) and the worker controller against a fake
-  Kubernetes API. Not yet run end to end in a cluster (known issues).
+  Kubernetes API.
+- **Transcoding, merges and subtitles end to end, on 2026-12-09** (`tests/media.sh` against
+  `@f8f7efd`, images built from source, wired into CI as `media-e2e`): a k3d cluster from an empty
+  database, served over HTTPS by a test CA (site, SFU, and SeaweedFS behind the ingress), the
+  bundled queue, Whisper `tiny`. A video with French speech uploaded in parts is transcoded (HLS
+  master playlist, 3 renditions and their segments served by the API, thumbnail by a pre-signed
+  URL, FLAC audio stored); the subtitle batch starts the worker through the controller, stores a
+  WebVTT whose cues hold the spoken word, stops the worker, and the search finds the video by its
+  transcript. Two lives on an armed track are recorded and their merge requested by the organizer:
+  the merge worker fails on the application's `main` (known issues). The same again with network
+  policies on. Found and fixed on the way: the Whisper model's volume blocked `helm install --wait`
+  on WaitForFirstConsumer storage, and the bundled queue never became ready.
 - **Infrastructure contract (0.5), on 2026-12-03:** `contract/check.py` passes against the
   application's `main`; it fails on an unknown setting, image or extension.
 - **Terraform:** `tofu validate` on every module, and `tofu test` with mocked providers for the
@@ -210,8 +221,8 @@ On 2026-09-23/24, against `ochocast/ochocast@3ba7fcd` and `@88cb96d`, with image
 
 Read [`docs/known-issues.md`](docs/known-issues.md) before going to production. In short: the
 app's migration history cannot build an empty database (the template works around it), transcoding
-and subtitles run in the chart and on-premises but not on Compose and have not run end to end in a
-test cluster yet, the on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker
+and subtitles run in the chart and on-premises but not on Compose (merging recorded segments
+fails with the application's current worker image), the on-demand SFU worker VMs only exist for Scaleway (the chart scales SFU worker
 pods elsewhere, `sfu.mode=kubernetes`), and the Scaleway cluster and platform modules have not been
 applied on a real account since 0.3.
 
@@ -233,6 +244,7 @@ tests/scripts.sh     The chart's queue relay and worker controller against fake 
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
 tests/images.sh      Anyone can pull the seven default images for appVersion (needs curl, jq)
+tests/media.sh       Transcoding, merges, subtitles and search over HTTPS on a throwaway k3d cluster (needs k3d, helm, espeak-ng)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
 tests/bootstrap.sh   Empty-database bootstrap on a real PostgreSQL: a used database is never synchronised (needs docker)
 tests/backup.sh      Failures injected into the backup commands of the chart and Compose (needs helm, docker, python3)

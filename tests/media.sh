@@ -351,6 +351,8 @@ create_event_track
 arm_track true && ok "track armed by its organizer" || bad "arming refused"
 record_live 1 && ok "first live recorded: one segment" || bad "first live: no segment"
 record_live 2 && ok "second live recorded: two segments" || bad "second live: no second segment"
+# Fails with the application's main of 2026-12-09: its merge worker passes -vsync, which FFmpeg 9
+# removed (docs/known-issues.md). Left failing until the application fixes it.
 merge_publish "Merged live"
 
 echo "[network policies, enforced by k3s]"

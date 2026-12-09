@@ -18,6 +18,7 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 | Installs made from an empty database by chart 0.4 or an earlier Compose file built the schema from the entities and marked every migration as applied, so what only migrations create is missing: the content search tables, `transcription_runtime` and its row, some indexes. | Search fails; the nightly subtitles and their recovery job fail on `transcription_runtime`. | Fixed for new installs (migrations replayed). Existing ones are repaired at their next start: `db-search-schema.js` (the application's own `ensureSearchSchema`) and `db-repair.js`, each object only when its migration is recorded and the object is missing (chart and Compose). |
 | **app** The application only pushes jobs to a queue and expects something to call its workers over HTTP (Scaleway serverless triggers). | Without a relay, queued jobs are never run. | The chart runs a relay next to each worker (`files/queue-relay.py`): it reads the queue (any SQS API), posts the job to the worker, deletes it on 2xx/4xx and retries on 5xx. Fix in the app: a pull mode in the worker. |
 | Compose does not run transcoding, merging or subtitles (no queue settings: the backend treats transcoding as disabled). | On Compose, videos play as uploaded (one quality, mp4, mov, m4v and webm only), segments are merged by hand, no subtitles. | Open. The chart (`transcoding`, `transcription`) and `infra/onprem` run them. |
+| **app** The merge worker normalises each segment with `-vsync cfr` (`ffmpegServer/src/services/merge.service.ts`); FFmpeg 9 removed that option, and `ffmpegServer/Dockerfile` installs Alpine's current FFmpeg (9.1 in images built on 2026-12-09). | Every merge fails (`Unrecognized option 'vsync'`), is retried, then marked failed; the organizer cannot merge segments. Seen by `tests/media.sh`. | Open. Fix in the app: `-fps_mode cfr`, and pin the FFmpeg version. |
 | **app** The recorder keeps a recording on its local disk until the backend accepts it, and a file left by a restart is not uploaded when it comes back. | A recorder restart during a live leaves the file on its volume (`recorder.persistence`, on by default) for 24 hours, to recover by hand. | Open. |
 | **app** The backend's HTTP server keeps Node's default limit of 5 minutes to receive a request, and sets no other. | A segment has to arrive in 5 minutes: 8 GB needs about 27 MB/s, usually fine inside the cluster, less so from a Scaleway worker VM. The upload is retried, and the file stays with the recorder until it succeeds or the worker goes away. | Open, not measured here. |
 | **app** On first login the home page sometimes calls `/api/events` before the token is attached; after creating an event, the page calls `/api/events/undefined`. | One 401 or 400 in the console; a reload fixes it. | Open, cosmetic. |
@@ -47,12 +48,11 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 
 ## Not tested
 
-- Transcoding, merging and subtitles running end to end in a cluster: the chart renders them and
-  `tests/chart.sh` checks their settings; `tests/scripts.sh` runs the queue relay and the worker
-  controller against fake services over the chart's TLS. `tests/k3d.sh` does not enable them (its
-  cluster has no HTTPS, which the application requires for jobs). Scaleway Queues as the external
-  queue is rendered, not run from the cluster (production on Scaleway runs it through serverless
-  triggers today).
+- Merging recorded segments end to end: `tests/media.sh` requests it and the merge worker fails
+  (application issue above), so the transcoding of a merge is not shown. Transcoding, subtitles
+  and the search run end to end on k3d (`tests/media.sh`, with and without network policies), on
+  one node, with Whisper `tiny` on CPU. Scaleway Queues as the external queue is rendered, not run
+  from the cluster (production on Scaleway runs it through serverless triggers today).
 
 - WebRTC media and recording through on-demand Scaleway workers (`sfu.mode=scaleway`): its settings,
   routes and firewall rule are rendered and checked, not run. Live streaming and recording are tested
