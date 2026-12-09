@@ -164,6 +164,13 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   migrations marked as applied) gets what only migrations create, once, at its next start:
   `db-search-schema.js` and `db-repair.js` log each object they add. Rows that break a unique index
   it adds are kept and reported (`db-repair: WARNING`), and the index is not created.
+- Content search needs the PostgreSQL extension `unaccent`. The application's user creates it when it
+  owns the database, or has `CREATE` on it (PostgreSQL 13 or later, with the contrib modules). If not,
+  the first start stops with `permission denied to create extension "unaccent"` (from
+  `db-replay: migration AddContentSearch... failed` on an empty database, from `db-search-schema` on one
+  an older version built): run `CREATE EXTENSION unaccent` as an administrator **in the application's
+  database**, and the next start finishes (Kubernetes retries by itself). Compose is not concerned: its
+  user is a superuser.
 - On **every rollout**, `db-migrate` applies pending migrations before the new backend pods start,
   under a PostgreSQL advisory lock: with several replicas, one migrates and the others wait.
 - Upgrade with `helm upgrade --reset-then-reuse-values` ([upgrading](upgrading.md)).

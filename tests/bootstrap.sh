@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# db-bootstrap.sh and db-migrate.js against a real PostgreSQL and the real backend image: an empty
-# database is built once, by the application's own migrations (db-replay.js), and ends with every
-# object they create; a database that already holds something is never rebuilt; a database built
-# by the previous bootstrap (entities, migrations recorded without running) is repaired.
+# The database's first start against a real PostgreSQL and the real backend image, through the two
+# commands installations run: db-migrate.js (chart) and the command of the db-bootstrap service
+# (Compose). An empty database is built once, by the application's own migrations (db-replay.js), and
+# ends with every object they create; a database that already holds something is never rebuilt; a
+# database built by the previous bootstrap (entities, migrations recorded without running them) gets
+# the content search tables and the rest of what it lacks.
 # Usage: tests/bootstrap.sh   (needs docker and an ochocast-backend:local image: tests/compose.sh
 #        leaves one, or "docker compose build backend" in compose/; BACKEND_IMAGE=... to use another)
 # Uses a throwaway network and PostgreSQL container, removed on exit.
@@ -33,10 +35,28 @@ new_db() { admin postgres "CREATE DATABASE $1 OWNER ochocast ${2:+TEMPLATE $2}" 
 sentinel() { admin "$1" "select count(*) from information_schema.columns where table_name='video_entity' and column_name='sentinel'"; }
 recorded() { admin "$1" 'select count(*) from migrations'; }
 
+# As the application's user: both tables, and an accent-insensitive match through both text search
+# configurations (2 in all: "ete" matches the accented word only through unaccent).
+search_state() {
+  docker exec "$pg" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qAtc "SET ROLE ochocast; SELECT
+    (SELECT count(*) FROM video_transcript) + (SELECT count(*) FROM video_transcript_segment)
+    + (to_tsvector('ochocast_fr', U&'\\00C9t\\00E9') @@ to_tsquery('ochocast_fr', 'ete'))::int
+    + (to_tsvector('ochocast_exact', U&'\\00C9t\\00E9') @@ to_tsquery('ochocast_exact', 'ete'))::int" 2>&1
+}
+# The whole schema, indexes included (newer pg_dump versions add a random \restrict key).
+schema() { docker exec "$pg" pg_dump -U postgres -s --no-owner --no-acl "$1" | grep -v '^\\\(un\)\{0,1\}restrict '; }
+# Usable, and the schema expected: <database> [file], by default $tmp/expected.sql (a database built
+# the previous way, then the application's own search migration and db-repair.js).
+search_ready() {
+  [ "$(search_state "$1")" = 2 ] && schema "$1" >"$tmp/got.sql" && cmp -s "${2:-$tmp/expected.sql}" "$tmp/got.sql"
+}
+# What is wrong, for the failure messages.
+search_diff() { tail -2 <<<"$out"; search_state "$1" | tail -1; schema "$1" | diff "${2:-$tmp/expected.sql}" - | grep '^[<>] [^-]' | head -5; }
+
 # Sets $out and $status. in_image <database> <host> <shell command>
 # As the chart runs it: read-only root filesystem, the image's unprivileged user, a writable /tmp.
 run_as=(--read-only --tmpfs /tmp --user 1000)
-extra=() # more docker arguments
+extra=() # more docker arguments, for both ways of starting
 in_image() {
   out=$(docker run --rm --network "$net" "${run_as[@]}" ${extra[@]+"${extra[@]}"} \
     -e PG_HOST="$2" -e PG_PORT=5432 -e PG_DATABASE="$1" -e PG_USERNAME=ochocast -e PG_PASSWORD=test \
@@ -46,8 +66,12 @@ in_image() {
 bootstrap() { in_image "$1" "${2:-$pg}" 'sh /scripts/db-bootstrap.sh'; }
 migrate() { in_image "$1" "$pg" 'node /scripts/db-migrate.js'; }
 typeorm() { in_image "$1" "$pg" "node_modules/.bin/typeorm $2 -d dist/config/typeorm.config.js"; }
-# The whole schema, indexes included (newer pg_dump versions add a random \restrict key).
-schema() { docker exec "$pg" pg_dump -U postgres -s --no-owner --no-acl "$1" | grep -v '^\\\(un\)\{0,1\}restrict '; }
+# As the previous version of the bootstrap built a database: from the entities, every migration
+# recorded without running it.
+old_way() {
+  typeorm "$1" schema:sync
+  [ "$status" = 0 ] && typeorm "$1" 'migration:run --fake' && [ "$status" = 0 ] && [ "$(recorded "$1")" = "$n" ]
+}
 app_tables() { admin "$1" "select count(*) from pg_tables where schemaname = 'public' and tablename <> 'ochocast_bootstrap'"; }
 
 # Every table, index, text search configuration and extension that the up() of a migration of this
@@ -107,6 +131,57 @@ complete() { # complete <database>: every object, transcription_runtime's row, n
   [ "$status" = 0 ] && grep -q 'No migrations are pending' <<<"$out"
 }
 why() { echo "status $status, missing: $(missing "$1"), $(tail -2 <<<"$out" | tr '\n' ' ')"; }
+
+# The db-bootstrap service of Compose, command and mounts read from its file.
+docker compose -f compose/docker-compose.yml config --no-interpolate --format json | jq '.services["db-bootstrap"]' >"$tmp/service.json"
+compose_cmd=() compose_mounts=()
+while IFS= read -r arg; do compose_cmd+=("$arg"); done < <(jq -r '(.entrypoint // [])[], (.command // [])[]' "$tmp/service.json")
+while IFS= read -r arg; do compose_mounts+=(-v "$arg"); done < <(jq -r '.volumes[] | "\(.source):\(.target):ro"' "$tmp/service.json")
+[ "${#compose_cmd[@]}" -gt 0 ] && [ "${#compose_mounts[@]}" -gt 0 ] || { bad "no db-bootstrap service in compose/docker-compose.yml"; exit 1; }
+compose_start() {
+  out=$(docker run --rm --network "$net" ${extra[@]+"${extra[@]}"} \
+    -e PG_HOST="$pg" -e PG_PORT=5432 -e PG_DATABASE="$1" -e PG_USERNAME=ochocast -e PG_PASSWORD=test \
+    "${compose_mounts[@]}" --entrypoint "${compose_cmd[0]}" "$image" "${compose_cmd[@]:1}" 2>&1)
+  status=$?
+}
+start() { # start chart|compose <database>
+  if [ "$1" = chart ]; then migrate "$2"; else compose_start "$2"; fi
+}
+
+# Kills the process (SIGKILL) at the moment KILL_AT names: a number, before that statement of
+# db-search-schema.js (reads and BEGIN not counted), or a migration name (its start), before
+# db-replay.js runs that migration.
+cat >"$tmp/kill.js" <<'JS'
+const at = process.env.KILL_AT;
+const die = (when) => {
+  require('fs').writeSync(2, `killed before ${when}\n`);
+  process.kill(process.pid, 'SIGKILL');
+  process.reallyExit(137);
+};
+if (at && !Number(at) && /db-replay\.js$/.test(process.argv[1] || '')) {
+  const { MigrationExecutor } = require('module').createRequire('/usr/src/app/')('typeorm');
+  const execute = MigrationExecutor.prototype.executeMigration;
+  MigrationExecutor.prototype.executeMigration = function (migration) {
+    if (migration.name.startsWith(at)) die(migration.name);
+    return execute.call(this, migration);
+  };
+}
+if (/db-search-schema\.js$/.test(process.argv[1] || '') && Number(at)) {
+  const { Client } = require('module').createRequire('/usr/src/app/')('pg');
+  const query = Client.prototype.query;
+  let n = 0;
+  Client.prototype.query = function (sql, ...rest) {
+    if (!/^\s*(SELECT|BEGIN)/i.test(sql) && ++n === Number(at)) die(`statement ${n}`);
+    return query.call(this, sql, ...rest);
+  };
+}
+JS
+start_killed() { # start_killed chart|compose <database> <when>
+  # --init: the command must not be process 1, which ignores its own SIGKILL.
+  extra=(--init -v "$tmp/kill.js:/kill.js:ro" -e NODE_OPTIONS=--require=/kill.js -e KILL_AT="$3")
+  start "$1" "$2"
+  extra=()
+}
 # As bootstrap, with a "typeorm migration:show" that fails while the database itself is fine.
 bootstrap_show_fails() {
   run_as=(--user root)
@@ -135,6 +210,7 @@ complete base && ok "every object the migrations create, transcription_runtime's
 [ "$(admin base "select count(*) from migrations where name like '%' || timestamp::text")" = "$n" ] \
   && ok "each migration recorded with its name and timestamp" || bad "migrations recorded differently from TypeORM"
 new_db pristine base # the replayed database, before anything else changes it
+schema pristine >"$tmp/pristine.sql"
 # A column no entity declares: schema:sync drops it, so it shows whether a sync ran.
 admin base "ALTER TABLE video_entity ADD COLUMN sentinel text" >/dev/null
 
@@ -189,31 +265,12 @@ bootstrap interrupted
   && ok "older version, killed after building the tables: the next start replaces them by the migrations' own" \
   || bad "interrupted first start not resumed ($(why interrupted))"
 
-# By this version: killed (SIGKILL) just before the migration NAMED runs.
-cat >"$tmp/kill.js" <<'JS'
-const at = process.env.KILL_BEFORE;
-if (at && /db-replay\.js$/.test(process.argv[1] || '')) {
-  const { MigrationExecutor } = require('module').createRequire('/usr/src/app/')('typeorm');
-  const execute = MigrationExecutor.prototype.executeMigration;
-  MigrationExecutor.prototype.executeMigration = function (migration) {
-    if (migration.name.startsWith(at)) {
-      require('fs').writeSync(2, `killed before ${migration.name}\n`);
-      process.kill(process.pid, 'SIGKILL');
-    }
-    return execute.call(this, migration);
-  };
-}
-JS
-killed_bootstrap() { # killed_bootstrap <database> <migration>
-  extra=(--init -v "$tmp/kill.js:/kill.js:ro" -e NODE_OPTIONS=--require=/kill.js -e KILL_BEFORE="$2")
-  bootstrap "$1"
-  extra=()
-}
-# The first migration; and the one that runs out of timestamp order, right after the migration
-# creating its table (a plain "migration:run" would now fail on it).
+# By this version, killed (SIGKILL) before the first migration; and before the one that runs out of
+# timestamp order, right after the migration creating its table (a plain "migration:run" would now
+# fail on it).
 for at in Migrations0727693178725 AddChatMessageEditsAndReactions; do
   new_db "killed_$at"
-  killed_bootstrap "killed_$at" "$at"
+  start_killed chart "killed_$at" "$at"
   [ "$status" != 0 ] && grep -q "killed before $at" <<<"$out" || bad "could not kill the replay before $at (status $status): $(tail -2 <<<"$out")"
   done_before=$(recorded "killed_$at" | grep -E "^[0-9]+\$" || echo 0)
   migrate "killed_$at"
@@ -273,7 +330,6 @@ migrate fresh
 [ "$status" = 0 ] && grep -q "running the application's migrations" <<<"$out" && grep -q 'db-repair: nothing to repair' <<<"$out" \
   && complete fresh && ok "built by the migrations, nothing to repair, nothing pending" || bad "chart start on an empty database ($(why fresh))"
 schema fresh >"$tmp/fresh.sql"
-schema pristine >"$tmp/pristine.sql"
 cmp -s "$tmp/fresh.sql" "$tmp/pristine.sql" && ok "same schema as the bootstrap alone" \
   || bad "db-migrate.js changed the replayed schema: $(diff "$tmp/pristine.sql" "$tmp/fresh.sql" | grep '^[<>] [^-]' | head -3)"
 migrate fresh
@@ -287,9 +343,7 @@ grep -E '^(ALTER|CREATE|DROP|COMMENT)' <<<"$out" | head -40 | sed 's/^/         
 
 echo "[database built by the previous bootstrap: entities, migrations recorded without running them]"
 new_db legacy
-typeorm legacy schema:sync
-[ "$status" = 0 ] && typeorm legacy 'migration:run --fake' && [ "$status" = 0 ] && [ "$(recorded legacy)" = "$n" ] \
-  && [ "$(admin legacy "select to_regclass('transcription_runtime') is null")" = t ] \
+old_way legacy && [ "$(admin legacy "select to_regclass('transcription_runtime') is null")" = t ] \
   || { bad "could not build a database the previous way: $(tail -2 <<<"$out")"; }
 echo "  info  missing before the repair: $(missing legacy)"
 new_db legacy_compose legacy
@@ -315,14 +369,104 @@ migrate legacy_votes
   && [ "$(admin legacy_votes 'select count(*) from poll_votes')" = 2 ] && [ "$(missing legacy_votes)" = 'index UQ_poll_votes_poll_user' ] \
   && ok "rows breaking a unique index: kept and reported, the rest repaired" || bad "duplicate votes ($(why legacy_votes))"
 
-echo "[compose: the db-bootstrap service's command]"
-compose_cmd=$(sed -n 's/^    entrypoint: \["sh", "-c", "\(.*\)"\]$/\1/p' <<<"$(sed -n '/^  db-bootstrap:/,/^  [a-z]/p' compose/docker-compose.yml)")
+echo "[compose: the db-bootstrap service's command and mounts]"
 new_db compose_fresh
-in_image compose_fresh "$pg" "${compose_cmd//\/db-/\/scripts\/db-}"
-[ -n "$compose_cmd" ] && [ "$status" = 0 ] && complete compose_fresh && ok "empty database: complete ($compose_cmd)" \
+start compose compose_fresh
+[ "$status" = 0 ] && complete compose_fresh && ok "empty database: complete (${compose_cmd[*]})" \
   || bad "compose command on an empty database ($(why compose_fresh))"
-in_image legacy_compose "$pg" "${compose_cmd//\/db-/\/scripts\/db-}"
+start compose legacy_compose
 [ "$status" = 0 ] && complete legacy_compose && ok "previous bootstrap: repaired" || bad "compose command on a previous bootstrap ($(why legacy_compose))"
+
+# Content search: tables no entity declares. The previous bootstrap recorded their migration without
+# running it; the replay runs it.
+new_db no_search
+old_way no_search || bad "could not build a database the previous way: $(tail -2 <<<"$out")"
+migration=$(docker run --rm --entrypoint sh "$image" -c 'cd /usr/src/app/dist/migrations; ls *-AddContentSearch.js' 2>/dev/null)
+if [ -z "$migration" ]; then
+  echo "[content search: this application has none]"
+  for way in chart compose; do
+    new_db "none_$way"
+    start "$way" "none_$way"
+    [ "$status" = 0 ] && grep -q 'application without content search' <<<"$out" && [ "$(recorded "none_$way")" = "$n" ] \
+      && ok "$way: first start without search tables" || bad "$way: first start without content search (status $status): $(tail -3 <<<"$out")"
+  done
+else
+  # The reference: the same database, with the application's own migration really run.
+  new_db reference no_search
+  [ "$(admin reference "select to_regclass('video_transcript') is null and to_regclass('video_transcript_segment') is null")" = t ] \
+    || bad "the bootstrap alone left search tables: these checks prove nothing"
+  admin reference "DELETE FROM migrations WHERE name LIKE 'AddContentSearch%'" >/dev/null
+  in_image reference "$pg" 'node_modules/.bin/typeorm migration:run -d dist/config/typeorm.config.js'
+  [ "$status" = 0 ] && [ "$(search_state reference)" = 2 ] \
+    || { bad "could not run the application's search migration: $(tail -3 <<<"$out")"; exit 1; }
+  in_image reference "$pg" 'node /scripts/db-repair.js' # what every start adds to such a database
+  [ "$status" = 0 ] && schema reference >"$tmp/expected.sql" || { bad "could not repair the reference: $(tail -3 <<<"$out")"; exit 1; }
+
+  for way in chart compose; do
+    echo "[content search: $way]"
+    # An empty database: the schema of the replay ($tmp/pristine.sql).
+    new_db "empty_$way"
+    start "$way" "empty_$way"
+    [ "$status" = 0 ] && search_ready "empty_$way" "$tmp/pristine.sql" && [ "$(recorded "empty_$way")" = "$n" ] \
+      && ok "empty database: the tables and indexes of the application's migration, usable by its user" \
+      || bad "empty database (status $status): $(search_diff "empty_$way" "$tmp/pristine.sql")"
+    start "$way" "empty_$way"
+    [ "$status" = 0 ] && grep -q 'db-search-schema: nothing to do' <<<"$out" && search_ready "empty_$way" "$tmp/pristine.sql" \
+      && ok "...and the next start changes nothing" || bad "second start (status $status): $(search_diff "empty_$way" "$tmp/pristine.sql")"
+
+    new_db "old_$way" no_search
+    admin "old_$way" "CREATE TABLE kept AS SELECT 1 AS id" >/dev/null
+    start "$way" "old_$way"
+    [ "$status" = 0 ] && grep -q 'already initialised' <<<"$out" && [ "$(recorded "old_$way")" = "$n" ] && [ "$(admin "old_$way" 'select count(*) from kept')" = 1 ] \
+      && admin "old_$way" 'DROP TABLE kept' >/dev/null && search_ready "old_$way" \
+      && ok "database first started without them: created, the rest unchanged" || bad "database without search tables (status $status): $(search_diff "old_$way")"
+
+    new_db "late_$way"
+    start_killed "$way" "late_$way" AddContentSearch
+    [ "$status" != 0 ] && grep -q 'killed before AddContentSearch' <<<"$out" && [ "$(admin "late_$way" "select to_regclass('video_transcript') is null")" = t ] \
+      || bad "could not interrupt the replay before the search migration (status $status): $(tail -2 <<<"$out")"
+    start "$way" "late_$way"
+    [ "$status" = 0 ] && [ "$(recorded "late_$way")" = "$n" ] && search_ready "late_$way" "$tmp/pristine.sql" \
+      && ok "replay killed before the search migration: the next start finishes" || bad "late interruption not resumed (status $status): $(search_diff "late_$way" "$tmp/pristine.sql")"
+
+    # Every statement in turn, until db-search-schema.js gets to its end.
+    at=1 lost=
+    while [ "$at" -le 50 ]; do
+      new_db "kill_${way}_$at" no_search
+      start_killed "$way" "kill_${way}_$at" "$at"
+      grep -q "killed before statement $at" <<<"$out" || break
+      [ "$status" != 0 ] || lost="$lost statement $at: the killed start reported success;"
+      start "$way" "kill_${way}_$at"
+      [ "$status" = 0 ] && search_ready "kill_${way}_$at" || lost="$lost statement $at (status $status): $(search_diff "kill_${way}_$at");"
+      at=$((at + 1))
+    done
+    [ "$status" = 0 ] && [ "$at" -gt 6 ] && [ -z "$lost" ] && ok "killed before each of the $((at - 1)) statements creating them: the next start finishes" \
+      || bad "killed while creating them (last status $status, $((at - 1)) statements):$lost"
+
+    # A user that may not create the extension: stopped every time, until an administrator does.
+    new_db "denied_$way"
+    admin "denied_$way" "ALTER DATABASE denied_$way OWNER TO postgres; GRANT ALL ON SCHEMA public TO ochocast; CREATE EXTENSION \"uuid-ossp\"" >/dev/null
+    start "$way" "denied_$way"
+    first=$status
+    grep -q 'db-replay: migration AddContentSearch[0-9]* failed: permission denied to create extension "unaccent"' <<<"$out" || first=0
+    start "$way" "denied_$way"
+    [ "$first" != 0 ] && [ "$status" != 0 ] && [ "$(admin "denied_$way" "select to_regclass('video_transcript') is null")" = t ] \
+      && ok "stopped, twice: this user may not create the unaccent extension" || bad "went on without unaccent (status $first, $status): $(tail -3 <<<"$out")"
+    admin "denied_$way" 'CREATE EXTENSION unaccent' >/dev/null
+    start "$way" "denied_$way"
+    [ "$status" = 0 ] && search_ready "denied_$way" "$tmp/pristine.sql" && ok "...and the next start finishes once it exists" \
+      || bad "not resumed after the extension was created (status $status): $(search_diff "denied_$way" "$tmp/pristine.sql")"
+
+    # An application without content search: no src/search, no such migration.
+    : >"$tmp/empty.js"
+    new_db "none_$way"
+    extra=(--tmpfs /usr/src/app/dist/search -v "$tmp/empty.js:/usr/src/app/dist/migrations/$migration:ro")
+    start "$way" "none_$way"
+    extra=()
+    [ "$status" = 0 ] && grep -q 'application without content search' <<<"$out" && [ "$(recorded "none_$way")" = $((n - 1)) ] \
+      && ok "application without content search: nothing more to do" || bad "application without content search (status $status): $(tail -3 <<<"$out")"
+  done
+fi
 
 echo
 [ "$fails" -eq 0 ] && echo "all bootstrap tests passed" || { echo "$fails bootstrap test(s) failed"; exit 1; }
