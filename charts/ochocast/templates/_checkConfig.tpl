@@ -103,6 +103,21 @@
 {{- fail "transcoding.merge.enabled with an external queue needs transcoding.queue.external.mergeQueueUrl (or set transcoding.merge.enabled=false)" -}}
 {{- end -}}
 {{- end -}}
+{{- $j := $v.transcoding.jobs -}}
+{{- $visibility := int $v.transcoding.queue.visibilityTimeoutSeconds -}}
+{{- $receives := int (include "ochocast.queue.maxReceiveCount" .) -}}
+{{- if lt (int $j.leaseSeconds) 3330 -}}
+{{- fail "transcoding.jobs.leaseSeconds must be at least 3330: workers refuse a lease shorter than their deadline (TRANSCODING_JOB_TIMEOUT_MS, up to 3300 s) plus 30 s" -}}
+{{- end -}}
+{{- if lt $visibility (add (int $j.leaseSeconds) 60) -}}
+{{- fail (printf "transcoding.queue.visibilityTimeoutSeconds (%d) must be at least transcoding.jobs.leaseSeconds + 60 (%d): a message seen again before the lease ends is dropped as already running" $visibility (add (int $j.leaseSeconds) 60)) -}}
+{{- end -}}
+{{- if le (int (include "ochocast.jobs.redispatchAfter" .)) (mul $receives $visibility) -}}
+{{- fail (printf "transcoding.jobs.redispatchAfterSeconds must be above maxReceiveCount x visibilityTimeoutSeconds (%d s): the queue may still deliver the job, and sending it again duplicates it" (mul $receives $visibility)) -}}
+{{- end -}}
+{{- if and $v.transcoding.merge.enabled (gt (int $j.mergeMaxAttempts) $receives) -}}
+{{- fail (printf "transcoding.jobs.mergeMaxAttempts must be at most the queue's maxReceiveCount (%d): merges are never sent again, their message reaches the dead-letter queue first" $receives) -}}
+{{- end -}}
 {{- end -}}
 {{- if $v.transcription.enabled -}}
 {{- if not $v.transcoding.enabled -}}

@@ -214,6 +214,15 @@ grep -A1 'name: TRANSCODING_QUEUE_PROVIDER' <<<"$be" | grep -q 'value: scaleway'
 grep -A1 'name: WORKER_START_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript-control:8443/start"' \
   && grep -A1 'name: TRANSCRIPTION_API_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript:8443"' \
   && ok "backend starts the transcription worker through the controller, over HTTPS" || bad "backend transcription settings"
+grep -A1 'name: TRANSCODING_REDISPATCH_AFTER_SECONDS' <<<"$be" | grep -q 'value: "23400"' \
+  && grep -A1 'name: TRANSCODING_LEASE_SECONDS' <<<"$be" | grep -q 'value: "3600"' \
+  && grep -A1 'name: RECORDING_MERGE_MAX_ATTEMPTS' <<<"$be" | grep -q 'value: "5"' \
+  && grep -q 'defaultVisibilityTimeout = 3900 seconds' <<<"$out" \
+  && [ "$(grep -A1 'name: VISIBILITY_TIMEOUT_SECONDS' <<<"$out" | grep -c 'value: "3900"')" = 2 ] \
+  && ok "jobs re-sent only after the queue gave up on their message (6 x 3900 s), lease below the visibility" || bad "job pacing settings"
+helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=3 | grep -A1 'name: TRANSCODING_REDISPATCH_AFTER_SECONDS' | contains 'value: "15600"' \
+  && helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=3 | grep -A1 'name: RECORDING_MERGE_MAX_ATTEMPTS' | contains 'value: "3"' \
+  && ok "re-dispatch delay follows the external queue's redrive policy" || bad "external maxReceiveCount ignored"
 grep -q 'name: trust-bundle' <<<"$be" && ok "backend trusts the internal CA" || bad "backend does not trust the internal CA"
 grep -q 'kind: Secret' <<<"$(workload "$out" Secret t-ochocast-internal-tls)" && ok "internal certificate generated" || bad "no internal certificate"
 [ "$(workload "$out" Deployment t-ochocast-transcript | sed -n 's/^  replicas: //p')" = 0 ] && ok "transcription worker stopped between batches" || bad "transcription worker always running"
@@ -277,6 +286,11 @@ refuse "transcoding.queue.mode"        -f examples/values-onprem.yaml --set tran
 refuse "transcoding.queue.mode=external needs" -f examples/values-onprem.yaml --set transcoding.queue.mode=external
 refuse "endpoint must be https"        -f examples/values-scaleway.yaml --set transcoding.queue.external.endpoint=http://sqs.example.org
 refuse "needs transcoding.queue.external.mergeQueueUrl" -f examples/values-scaleway.yaml --set transcoding.queue.external.mergeQueueUrl=
+refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (19500 s)" -f examples/values-onprem.yaml --set transcoding.jobs.redispatchAfterSeconds=7200
+refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (39000 s)" -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=10 --set transcoding.jobs.redispatchAfterSeconds=21600
+refuse "must be at least transcoding.jobs.leaseSeconds + 60" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=3900
+refuse "leaseSeconds must be at least 3330" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=600
+refuse "mergeMaxAttempts must be at most the queue's maxReceiveCount (5)" -f examples/values-onprem.yaml --set transcoding.jobs.mergeMaxAttempts=8
 refuse "transcription.enabled needs transcoding.enabled" -f examples/values-onprem.yaml --set transcoding.enabled=false
 refuse "needs an https objectStorage.endpoint" -f examples/values-onprem.yaml --set objectStorage.endpoint=http://s3.example.org
 

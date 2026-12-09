@@ -143,6 +143,14 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 
 - Jobs waiting in a queue: `kubectl logs deploy/<release>-ffmpeg-transcode -c relay`. A
   job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`).
+- Job pacing (`transcoding.jobs`) is checked against the queue: a claimed job is its worker's for
+  `leaseSeconds` (3600), the queue hides a delivered message for `queue.visibilityTimeoutSeconds`
+  (3900, at least the lease + 60), and the backend sends again a job nobody claimed only after
+  `redispatchAfterSeconds`, above `maxReceiveCount` x the visibility timeout (by default
+  (5 + 1) x 3900 = 23400 s). Sooner, a job merely late in the queue would be sent twice. With an
+  external queue, set `transcoding.queue.external.maxReceiveCount` to its redrive policy's. A
+  backlog longer than that delay still gets one extra message per job: the worker that receives
+  the second one finds the job done or running and drops it.
 - Run a subtitle batch now instead of waiting for the night: start the worker
   (`kubectl scale deploy/<release>-transcript --replicas=1`), or change
   `transcription.schedule`. The backend stops it after the batch; the recovery job stops it if the
