@@ -121,8 +121,6 @@ spec:
             - name: DEAD_LETTER_QUEUE_URL
               value: {{ . | quote }}
             {{- end }}
-          ports:
-            - { name: relay-metrics, containerPort: 9100 }
             {{- if include "ochocast.queue.bundled" $ }}
             - name: QUEUE_CA_FILE
               value: /etc/ochocast-internal-ca/ca.crt
@@ -130,6 +128,8 @@ spec:
             - name: QUEUE_CA_FILE
               value: /etc/ochocast-ca/ca.crt
             {{- end }}
+          ports:
+            - { name: relay-metrics, containerPort: 9100 }
           {{- include "ochocast.containerSecurity" (dict "root" $ "user" 65534 "readOnly" true) | nindent 10 }}
           resources:
             {{- toYaml $t.relay.resources | nindent 12 }}
