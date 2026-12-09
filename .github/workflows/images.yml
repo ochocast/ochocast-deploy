@@ -117,21 +117,26 @@ jobs:
         with:
           version: v0.70.0
           cache: false
-      - name: Download the vulnerability database
+      # The Java database too: Trivy fetches it from the same registries when an image holds jars.
+      - name: Download the vulnerability databases
         run: |
-          for attempt in 1 2 3 4; do
-            for repo in mirror.gcr.io/aquasec/trivy-db:2 ghcr.io/aquasecurity/trivy-db:2; do
-              if trivy image --download-db-only --cache-dir "$CACHE" --db-repository "$repo"; then
-                echo "vulnerability database from $repo" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
-              fi
+          fetch() { # <flag> <file under the cache> <repository name>
+            for attempt in 1 2 3 4; do
+              for registry in mirror.gcr.io/aquasec ghcr.io/aquasecurity; do
+                if trivy image "$1" --cache-dir "$CACHE" --db-repository "$registry/$3" --java-db-repository "$registry/$3"; then
+                  echo "$3 from $registry" | tee -a "$GITHUB_STEP_SUMMARY"; return 0
+                fi
+              done
+              sleep $((attempt * 30))
             done
-            sleep $((attempt * 30))
-          done
-          if [ -n "$(find "$CACHE/db/trivy.db" -mtime -3 2>/dev/null)" ]; then
-            echo "::warning::Vulnerability database unreachable: scanning with the copy cached on $(date -r "$CACHE/db/trivy.db" -u +%F)"
-          else
-            echo "::error::Vulnerability database unreachable and no copy younger than 3 days"; exit 1
-          fi
+            if [ -n "$(find "$CACHE/$2" -mtime -3 2>/dev/null)" ]; then
+              echo "::warning::$3 unreachable: scanning with the copy cached on $(date -r "$CACHE/$2" -u +%F)"
+            else
+              echo "::error::$3 unreachable and no copy younger than 3 days"; return 1
+            fi
+          }
+          fetch --download-db-only db/trivy.db trivy-db:2
+          fetch --download-java-db-only java-db/trivy-java.db trivy-java-db:1
       - uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .cache/trivy
@@ -218,7 +223,7 @@ jobs:
   # others from their sha- tag. contract-<N> still only moves when all seven pass (e2e needs them all).
   publish:
     needs: [contract, trivy-db, build]
-    if: ${{ !cancelled() && needs.contract.outputs.current != 'true' }}
+    if: ${{ !cancelled() && needs.contract.result == 'success' && needs.contract.outputs.current != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -236,8 +241,9 @@ jobs:
       TAG: ${{ needs.contract.outputs.tag }}
       # Select the platform from the registry index, never a single-platform image in the local daemon.
       TRIVY_IMAGE_SRC: remote
-      # The database the trivy-db job downloaded for this run.
+      # The databases the trivy-db job downloaded for this run.
       TRIVY_SKIP_DB_UPDATE: "true"
+      TRIVY_SKIP_JAVA_DB_UPDATE: "true"
     steps:
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
