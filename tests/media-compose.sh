@@ -119,8 +119,13 @@ segment=$(grep -v '^#' <<<"$playlist" | grep -m1 . | tr -d '\r')
 [ -n "$(sql "select audio_key from video_entity where id='$vid'")" ] && ok "audio extracted for subtitles" || bad "no audio_key"
 
 echo "[subtitles]"
-[ "$(sql "select to_regclass('public.transcription_runtime') is not null")" = t ] && ok "transcription_runtime table exists" \
-  || bad "transcription_runtime missing: the fresh-database bootstrap did not create it"
+# Every batch reads it first: without it no batch can run.
+if [ "$(sql "select to_regclass('public.transcription_runtime') is not null")" = t ]; then
+  ok "transcription_runtime table exists"
+else
+  bad "transcription_runtime missing: the fresh-database bootstrap did not create it"
+  echo; echo "$fails media test(s) failed"; exit 1
+fi
 for _ in $(seq 90); do
   tstatus=$(sql "select transcription_status from video_entity where id='$vid'")
   case "$tstatus" in ready|no_speech|failed) break ;; esac
@@ -131,8 +136,7 @@ done
        dc logs backend 2>&1 | grep -i transcri | tail -10; dc logs --tail 10 transcript; }
 renew_token
 vtt_url=$(api "videos/subtitle/$vid")
-curl_ -o "$tmp/sub.vtt" "$vtt_url"
-head -1 "$tmp/sub.vtt" | grep -q '^WEBVTT' && grep -q -- '-->' "$tmp/sub.vtt" \
+[ -n "$vtt_url" ] && curl_ -o "$tmp/sub.vtt" "$vtt_url" && head -1 "$tmp/sub.vtt" | grep -q '^WEBVTT' && grep -q -- '-->' "$tmp/sub.vtt" \
   && ok "WebVTT subtitle served from S3, first cue: $(grep -A1 -m1 -- '-->' "$tmp/sub.vtt" | tail -1)" || bad "no WebVTT with a cue ($vtt_url)"
 
 echo
