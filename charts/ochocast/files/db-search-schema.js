@@ -42,7 +42,11 @@ const schema = `${app}/dist/search/infra/schema/search-schema.js`;
     }
     console.log('db-search-schema: AddContentSearch is recorded but its tables are missing, creating them');
     const { ensureSearchSchema } = require(schema);
+    // All or nothing: a partial schema would look complete to the check above. The connection's end
+    // rolls back.
+    await client.query('BEGIN');
     await ensureSearchSchema(client);
+    await client.query('COMMIT');
     console.log('db-search-schema: done');
   } finally {
     await client.end();
