@@ -24,7 +24,7 @@ grep -q 'kind: NetworkPolicy' <<<"$out" && ok "network policies rendered when en
 grep -q 'name: t-ochocast-within-release' <<<"$out" \
   && ok "network policies let the release's pods (and helm test) talk to each other" || bad "no within-release policy"
 n=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=bundled --set nodeSelector.pool=x | grep -c 'pool: x')
-[ "$n" = 11 ] && ok "nodeSelector reaches all 11 workloads (backup job, transcoding and transcription included)" || bad "nodeSelector reaches $n of 11 workloads"
+[ "$n" = 12 ] && ok "nodeSelector reaches all 12 workloads (backup job, transcoding, montages and transcription included)" || bad "nodeSelector reaches $n of 12 workloads"
 helm template t . -f examples/values-minimal.yaml | contains 'proxy-body-size: 16m' \
   && ok "upload thumbnails and subtitles allowed by default" || bad "default ingress refuses bodies over 1 MB"
 helm template t . -f examples/values-scaleway.yaml --set ingress.tls.sfuSecretName=sfu-cert | contains 'secretName: sfu-cert' \
@@ -48,9 +48,10 @@ bq=$(helm template t . -f examples/values-onprem.yaml | awk 'BEGIN{RS="\n---\n"}
 receives=$(sed -n 's/^ *maxReceiveCount = \([0-9]*\)$/\1/p' <<<"$bq" | head -1)
 visibility=$(sed -n 's/^ *defaultVisibilityTimeout = \([0-9]*\) seconds$/\1/p' <<<"$bq" | head -1)
 [ -n "$receives" ] && [ -n "$visibility" ] \
-  && [ "$(grep -c "maxReceiveCount = $receives$" ../../compose/media/elasticmq.conf)" = 2 ] \
-  && [ "$(grep -c "defaultVisibilityTimeout = $visibility seconds" ../../compose/media/elasticmq.conf)" = 2 ] \
+  && [ "$(grep -c "maxReceiveCount = $receives$" ../../compose/media/elasticmq.conf)" = 3 ] \
+  && [ "$(grep -c "defaultVisibilityTimeout = $visibility seconds" ../../compose/media/elasticmq.conf)" = 3 ] \
   && [ "$(sed -n 's/^ *TRANSCODING_REDISPATCH_AFTER_SECONDS: "\([0-9]*\)"$/\1/p' ../../compose/media.yml)" -gt $((receives * visibility)) ] \
+  && [ "$(sed -n 's/^ *VIDEO_EDIT_RENDER_STALE_SECONDS: "\([0-9]*\)"$/\1/p' ../../compose/media.yml)" -gt $((receives * visibility)) ] \
   && ok "compose queue settings match the chart; redispatch after the last delivery" || bad "compose queue settings differ from the chart"
 
 echo "[bundled Keycloak and recorder]"
@@ -160,7 +161,7 @@ grep -A1 'name: AUTH_SERVER_URL' <<<"$out" | grep -q 'value: "https://ochocast.1
   && ok "public port written in the Keycloak URLs" || bad "public port missing from Keycloak URLs"
 grep -A1 'name: REACT_APP_SFU_CONTROL_PLANE_URL' <<<"$out" | grep -q 'value: "https://sfu.ochocast.192.0.2.10.nip.io:8443"' \
   && ok "SFU control plane URL has the public port" || bad "SFU URL"
-[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 7 ] && grep -q 'name: SSL_CERT_FILE' <<<"$out" \
+[ "$(grep -c 'name: NODE_EXTRA_CA_CERTS' <<<"$out")" = 8 ] && grep -q 'name: SSL_CERT_FILE' <<<"$out" \
   && ok "backend, recorder, SFU workers, backup, transcoding workers, transcription worker and its recovery job trust the private CA" || bad "private CA not trusted"
 helm template t . -f examples/values-minimal.yaml | contains 'NODE_EXTRA_CA_CERTS\|kind: HorizontalPodAutoscaler' \
   && bad "CA or autoscaler rendered without being asked" || ok "no CA and no autoscaler by default"
@@ -217,9 +218,10 @@ out=$(helm template t . -f examples/values-scaleway.yaml --set postgresql.mode=b
 helm template t . -f examples/values-minimal.yaml | contains 'monitoring.coreos.com' && bad "monitoring objects without the CRDs" || ok "no Prometheus objects unless asked"
 out=$(helm template t . -f examples/values-onprem.yaml --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true --set networkPolicy.enabled=true)
 grep -q 'port: relay-metrics' <<<"$(workload "$out" PodMonitor t-ochocast-queue-relay)" \
-  && [ "$(grep -c '{ name: relay-metrics, containerPort: 9100 }' <<<"$out")" = 2 ] \
-  && [ "$(grep -A1 'name: METRICS_PORT' <<<"$out" | grep -c 'value: "9100"')" = 2 ] \
+  && [ "$(grep -c '{ name: relay-metrics, containerPort: 9100 }' <<<"$out")" = 3 ] \
+  && [ "$(grep -A1 'name: METRICS_PORT' <<<"$out" | grep -c 'value: "9100"')" = 3 ] \
   && grep -A1 'name: DEAD_LETTER_QUEUE_URL' <<<"$out" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/merge-dead"' \
+  && grep -A1 'name: DEAD_LETTER_QUEUE_URL' <<<"$out" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/render-dead"' \
   && ok "queue relays serve metrics (PodMonitor), the bundled dead-letter queues watched" || bad "queue relay metrics"
 grep -q 'alert: OchocastJobsDeadLettered' <<<"$out" && grep -q 'alert: OchocastQueueRelayErrors' <<<"$out" \
   && grep -q 'kind="dead_letter"' <<<"$out" && ok "alerts on dead-lettered jobs and relay errors" || bad "job alerts missing"
@@ -307,26 +309,27 @@ for e in staging production; do
   out=$(helm template $r . -n $e -f $gitops/environments/$e/values.yaml 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
   grep -q '^kind: Secret$' <<<"$out" && bad "$e renders a Secret (Argo CD would change it on every sync)" || ok "$e renders no Secret: all come from ./sealed"
   missing=""
-  for w in ffmpeg-transcode ffmpeg-merge transcript-control; do
+  for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript-control; do
     [ -n "$(workload "$out" Deployment $r-$w)" ] || missing="$missing $w"
   done
   [ -n "$(workload "$out" StatefulSet $r-transcript)" ] || missing="$missing transcript"
   [ -n "$(workload "$out" CronJob $r-transcript-recovery)" ] || missing="$missing transcript-recovery"
-  [ -z "$missing" ] && ok "$e runs transcoding, merge and subtitles (workers, controller, recovery job)" || bad "$e lacks:$missing"
+  [ -z "$missing" ] && ok "$e runs transcoding, merge, montages and subtitles (workers, controller, recovery job)" || bad "$e lacks:$missing"
   [ -n "$(workload "$out" Deployment $r-queue)" ] && bad "$e runs the bundled queue" || ok "$e uses Scaleway Queues, no bundled queue"
   be=$(workload "$out" Deployment $r-backend)
   grep -A1 'name: TRANSCODING_QUEUE_URL' <<<"$be" | grep -q "/ochocast-$e-transcode\"" \
     && grep -A1 'name: RECORDING_MERGE_QUEUE_URL' <<<"$be" | grep -q "/ochocast-$e-merge\"" \
+    && grep -A1 'name: VIDEO_EDIT_RENDER_QUEUE_URL' <<<"$be" | grep -q "/ochocast-$e-render\"" \
     && grep -A1 'name: TRANSCRIPTION_ENABLED' <<<"$be" | grep -q 'value: "true"' \
-    && ok "$e backend queues uploads and merges in its own queues and runs the subtitle batch" || bad "$e backend transcoding settings"
+    && ok "$e backend queues uploads, merges and montages in its own queues and runs the subtitle batch" || bad "$e backend transcoding settings"
   grep -A3 'name: TRANSCODING_QUEUE_ACCESS_KEY' <<<"$be" | grep -q 'name: ochocast-queue$' \
-    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 2 ] \
-    && ok "$e backend sends with its key, the two relays receive with theirs" || bad "$e queue keys"
-  n=0; for w in "Deployment ffmpeg-transcode" "Deployment ffmpeg-merge" "StatefulSet transcript"; do
+    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 3 ] \
+    && ok "$e backend sends with its key, the three relays receive with theirs" || bad "$e queue keys"
+  n=0; for w in "Deployment ffmpeg-transcode" "Deployment ffmpeg-merge" "Deployment ffmpeg-render" "StatefulSet transcript"; do
     set -- $w
     grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" $1 $r-$2)" && n=$((n+1))
   done
-  [ "$n" = 3 ] && ok "$e media workers pinned to the worker nodes" || bad "$e: $n of 3 media workers pinned to the worker nodes"
+  [ "$n" = 4 ] && ok "$e media workers pinned to the worker nodes" || bad "$e: $n of 4 media workers pinned to the worker nodes"
   # Names Argo CD and cert-manager are given must be the rendered ones.
   app=$(awk -v n="name: $r" 'BEGIN{RS="\n---\n"} $0 ~ "\n  " n "\n"' $gitops/applications.yaml)
   grep -q "releaseName: $r$" <<<"$app" && ok "$e Argo CD release name is $r" || bad "$e Argo CD release name"
@@ -344,7 +347,7 @@ for e in staging production; do
   [ -z "$missing" ] && ok "$e internal certificate covers every internal HTTPS Service" || bad "$e internal certificate lacks:$missing"
 done
 out=$(helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.relayExistingSecret=)
-[ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue$')" = 2 ] \
+[ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue$')" = 3 ] \
   && ok "relays share the backend's queue key when they have none of their own" || bad "relay key fallback"
 out=$(helm template t . -f examples/values-scaleway.yaml --set nodeSelector.pool=x --set transcoding.merge.nodeSelector.pool=media)
 grep -q 'pool: media' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-merge)" && grep -q 'pool: x' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-transcode)" \
@@ -357,14 +360,16 @@ out=$(helm template t . -f examples/values-minimal.yaml -f <(printf '%s\n' "$sni
 grep -q 'name: t-ochocast-ffmpeg-transcode$' <<<"$out" && grep -q 'name: t-ochocast-transcript$' <<<"$out" \
   && ok "AGENTS.md's values for transcoding and subtitles render both" || bad "AGENTS.md's transcoding values: $(tail -1 <<<"$out")"
 out=$(helm template t . -f examples/values-onprem.yaml)
-for w in queue ffmpeg-transcode ffmpeg-merge transcript transcript-control; do
+for w in queue ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript transcript-control; do
   grep -q "^  name: t-ochocast-$w$" <<<"$out" || bad "no t-ochocast-$w"
 done
-ok "bundled queue, transcode and merge workers, transcription worker and its controller rendered"
+ok "bundled queue, transcode, merge and render workers, transcription worker and its controller rendered"
 be=$(workload "$out" Deployment t-ochocast-backend)
 grep -A1 'name: TRANSCODING_QUEUE_PROVIDER' <<<"$be" | grep -q 'value: scaleway' \
   && grep -A1 'name: TRANSCODING_QUEUE_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/transcode"' \
   && grep -A1 'name: RECORDING_MERGE_QUEUE_URL' <<<"$be" | grep -q '/000000000000/merge"' \
+  && grep -A1 'name: VIDEO_EDIT_RENDER_QUEUE_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-queue:8443/000000000000/render"' \
+  && grep -q '^      render {$' <<<"$out" && grep -q 'name = "render-dead"' <<<"$out" \
   && ok "backend sends jobs to the bundled queue over HTTPS" || bad "backend queue settings"
 grep -A1 'name: WORKER_START_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript-control:8443/start"' \
   && grep -A1 'name: TRANSCRIPTION_API_URL' <<<"$be" | grep -q 'value: "https://t-ochocast-transcript:8443"' \
@@ -373,8 +378,20 @@ grep -A1 'name: TRANSCODING_REDISPATCH_AFTER_SECONDS' <<<"$be" | grep -q 'value:
   && grep -A1 'name: TRANSCODING_LEASE_SECONDS' <<<"$be" | grep -q 'value: "3600"' \
   && grep -A1 'name: RECORDING_MERGE_MAX_ATTEMPTS' <<<"$be" | grep -q 'value: "5"' \
   && grep -q 'defaultVisibilityTimeout = 3900 seconds' <<<"$out" \
-  && [ "$(grep -A1 'name: VISIBILITY_TIMEOUT_SECONDS' <<<"$out" | grep -c 'value: "3900"')" = 2 ] \
+  && [ "$(grep -A1 'name: VISIBILITY_TIMEOUT_SECONDS' <<<"$out" | grep -c 'value: "3900"')" = 3 ] \
+  && grep -A1 'name: VIDEO_EDIT_RENDER_LEASE_SECONDS' <<<"$be" | grep -q 'value: "3600"' \
+  && grep -A1 'name: VIDEO_EDIT_RENDER_MAX_ATTEMPTS' <<<"$be" | grep -q 'value: "3"' \
+  && grep -A1 'name: VIDEO_EDIT_RENDER_STALE_SECONDS' <<<"$be" | grep -q 'value: "23400"' \
   && ok "jobs re-sent only after the queue gave up on their message (6 x 3900 s), lease below the visibility" || bad "job pacing settings"
+rw=$(workload "$out" Deployment t-ochocast-ffmpeg-render)
+grep -A1 'name: FFMPEG_WORKER_MODE' <<<"$rw" | grep -q 'value: render' \
+  && grep -A1 'name: TRANSCODING_MAX_SOURCE_BYTES' <<<"$rw" | grep -q 'value: "5368709120"' \
+  && grep -A1 'name: QUEUE_URL' <<<"$rw" | grep -q '/000000000000/render"' \
+  && grep -A1 'name: VIDEO_EDIT_ANALYSIS_ENABLED' <<<"$be" | grep -q 'value: "true"' \
+  && ok "montages rendered and silences analysed by their own worker, behind their own queue" || bad "montage render worker"
+out=$(helm template t . -f examples/values-onprem.yaml --set transcoding.render.enabled=false)
+! grep -q 'ffmpeg-render\|VIDEO_EDIT_RENDER_QUEUE_URL\|render-dead' <<<"$out" \
+  && ok "transcoding.render.enabled=false: no render worker, queue or setting (saving a montage answers 503)" || bad "render left on"
 helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=3 | grep -A1 'name: TRANSCODING_REDISPATCH_AFTER_SECONDS' | contains 'value: "15600"' \
   && helm template t . -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=3 | grep -A1 'name: RECORDING_MERGE_MAX_ATTEMPTS' | contains 'value: "3"' \
   && ok "re-dispatch delay follows the external queue's redrive policy" || bad "external maxReceiveCount ignored"
@@ -455,6 +472,8 @@ refuse "transcoding.queue.mode"        -f examples/values-onprem.yaml --set tran
 refuse "transcoding.queue.mode=external needs" -f examples/values-onprem.yaml --set transcoding.queue.mode=external
 refuse "endpoint must be https"        -f examples/values-scaleway.yaml --set transcoding.queue.external.endpoint=http://sqs.example.org
 refuse "needs transcoding.queue.external.mergeQueueUrl" -f examples/values-scaleway.yaml --set transcoding.queue.external.mergeQueueUrl=
+refuse "needs transcoding.queue.external.renderQueueUrl" -f examples/values-scaleway.yaml --set transcoding.queue.external.renderQueueUrl=
+refuse "renderMaxAttempts must be at most" -f examples/values-scaleway.yaml --set transcoding.jobs.renderMaxAttempts=6
 refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (19500 s)" -f examples/values-onprem.yaml --set transcoding.jobs.redispatchAfterSeconds=7200
 refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (39000 s)" -f examples/values-scaleway.yaml --set transcoding.queue.external.maxReceiveCount=10 --set transcoding.jobs.redispatchAfterSeconds=21600
 refuse "must be at least transcoding.jobs.leaseSeconds + 60" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=3900

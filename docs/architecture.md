@@ -12,8 +12,8 @@
 | SFU control plane | Creates rooms, routes streamers (WHIP) and viewers to a worker. On Scaleway it can also create and delete worker VMs on demand. | `sfuServer/Dockerfile.controlplane` | workers |
 | SFU worker | Relays WebRTC media (Pion). Registers itself with the control plane. | `sfuServer/Dockerfile.sfu` | public IP, open UDP range |
 | coturn | Relays media for viewers behind restrictive networks. Optional. | Ubuntu package | public IP, UDP 3478 and a relay range |
-| FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles) and merge the segments of a recording. Two Deployments of the same image (`FFMPEG_WORKER_MODE` transcode or merge), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`, `compose/media.yml`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
-| Job queue | Holds transcoding and merge jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). Compose: ElasticMQ behind Caddy. | `softwaremill/elasticmq-native` | nothing (bundled), or two queues and one key pair (or one for the backend, one for the relays) |
+| FFmpeg workers | Transcode uploaded videos (renditions, thumbnails, audio for subtitles), merge the segments of a recording, and render video montages (with the silence analysis that proposes cuts). Three Deployments of the same image (`FFMPEG_WORKER_MODE` transcode, merge or render), each with a relay that reads its queue and posts jobs to it. Chart `transcoding.enabled`, `compose/media.yml`. | `ffmpegServer/Dockerfile` | a queue, S3, the backend's public HTTPS URL |
+| Job queue | Holds transcoding, merge and montage jobs; the backend sends, the relays receive. Any SQS API: bundled ElasticMQ behind TLS (`transcoding.queue.mode=bundled`), or Scaleway Queues, AWS SQS (`external`). Compose: ElasticMQ behind Caddy. | `softwaremill/elasticmq-native` | nothing (bundled), or three queues and one key pair (or one for the backend, one for the relays) |
 | Transcription worker | Whisper (faster-whisper) behind an HTTP API: the backend sends it audio URLs in a nightly batch and stores subtitles. Scaled from 0 to 1 pod for the batch by a small controller (`worker-control.py`), so it costs nothing in between. Chart `transcription.enabled`; always on with `compose/media.yml`. | `ffmpegServer/Dockerfile.transcript` (target `cpu`) | S3 over HTTPS, a volume for the model, 2 to 4 GB of memory |
 | live recorder | Records the lives of armed tracks to MP4 and uploads each one to the backend as a segment for the organizer. Optional: `compose/sfu.yml`, chart `recorder.enabled`. One shared recorder, or one on each worker VM with `sfu.mode=scaleway`. | `liveRecoder/Dockerfile` | the SFU (WebRTC viewer), the backend (`RECORDING_SHARED_SECRET`), a disk |
 
@@ -53,6 +53,12 @@ them. Arming during a live starts the recorder at once; disarming stops it and k
 With `transcoding.enabled`, the organizer can merge segments into one video: the backend queues a
 merge job, the merge worker joins the files and the result is transcoded like an upload. Without it,
 the API answers 503 for a merge.
+
+Video montages work the same way: the creator saves a montage (passages of the original, texts),
+the backend queues a render job on its own queue, the render worker cuts, writes the texts, joins
+and encodes the passages to HLS, and viewers get the montage while the original stays untouched.
+The editor's silence analysis runs on the same worker. Without `transcoding.render.enabled`, saving
+a montage answers 503.
 
 ## Transcoding and subtitles
 
@@ -97,13 +103,14 @@ optionally `REDIS_URL`, `RECORDING_VM_URL`, `RECORDING_SHARED_SECRET`, `SFU_WEBH
 `RECORDING_UPLOAD_DIR`, `UPLOAD_CHECKSUM_MODE`, for transcoding `TRANSCODING_QUEUE_PROVIDER`
 (`scaleway`, the SQS client, or `disabled`), `TRANSCODING_QUEUE_ENDPOINT`, `_REGION`, `_URL`,
 `_ACCESS_KEY`, `_SECRET_KEY`, `TRANSCODING_DISPATCH_SECRET`, `TRANSCODING_CALLBACK_SECRET`,
-`RECORDING_MERGE_QUEUE_URL`, and for subtitles `TRANSCRIPTION_ENABLED`, `TRANSCRIPTION_API_URL`,
+`RECORDING_MERGE_QUEUE_URL`, `VIDEO_EDIT_RENDER_QUEUE_URL`, `VIDEO_EDIT_RENDER_LEASE_SECONDS`,
+`_MAX_ATTEMPTS`, `_STALE_SECONDS`, `VIDEO_EDIT_ANALYSIS_ENABLED`, and for subtitles `TRANSCRIPTION_ENABLED`, `TRANSCRIPTION_API_URL`,
 `TRANSCRIPT_API_KEY`, `WORKER_START_URL`, `WORKER_STOP_URL`, `WORKER_CONTROL_TOKEN`,
 `TRANSCRIPTION_CRON`, `TRANSCRIPTION_TIMEZONE`.
 
 FFmpeg worker: `FFMPEG_WORKER_MODE`, `TRANSCODING_BACKEND_URL`, the two job secrets, the `STOCK_*`
 storage settings, `TRANSCODING_WORK_DIR`, `TRANSCODING_MAX_DURATION_SECONDS` (transcode) or
-`TRANSCODING_MAX_SOURCE_BYTES` (merge).
+`TRANSCODING_MAX_SOURCE_BYTES` (merge, render).
 
 Transcription worker: `TRANSCRIPT_API_KEY`, `TRANSCRIPT_ALLOWED_AUDIO_HOSTS` (the S3 host),
 `LOCAL_WHISPER_MODEL`, `WHISPER_MODEL_CACHE`, `TRANSCRIPT_PORT`.

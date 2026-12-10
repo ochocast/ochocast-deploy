@@ -80,6 +80,27 @@ HELPER_EXTS = (".ts", ".go")
 def reads_setting(function):
     words = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", function)
     return any(HELPER_WORD.match(word.lower()) for word in words)
+# Helpers defined in the file itself whose parameter is the setting's name, whatever they are called:
+# const seconds = (name: string, fallback: number) => Number(process.env[name] || fallback);
+# function flag(key) { return process.env[key] === 'true' }; func durationEnv(name string) ... os.Getenv(name)
+LOCAL_HELPER = re.compile(
+    r"(?:\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(\s*([A-Za-z_$][\w$]*)"
+    r"|\bfunction\s+([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>)?\s*\(\s*([A-Za-z_$][\w$]*)"
+    r"|\bfunc\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s+string)")
+
+
+def local_helpers(text):
+    """Names of functions in this file that read the setting named by their first parameter."""
+    found = set()
+    for match in LOCAL_HELPER.finditer(text):
+        name, param = next((match.group(i), match.group(i + 1)) for i in (1, 3, 5) if match.group(i))
+        body = text[match.end():match.end() + 400]
+        reads = (rf"process\.env\[\s*{re.escape(param)}\s*\]", rf"os\.(?:Getenv|LookupEnv)\(\s*{re.escape(param)}\s*\)")
+        if any(re.search(r, body) for r in reads):
+            found.add(name)
+    return found
+
+
 # String lists of setting names the code then reads with process.env[name].
 TS_NAME_LIST = re.compile(r"(?:const|let)\s+[A-Z_]*(?:SETTINGS|VARS|ENV|NAMES)[A-Z_]*\s*=\s*\[([^\]]*)\]", re.S)
 
@@ -105,8 +126,9 @@ def names_in(text, ext):
         for match in re.finditer(pattern, text):
             names.setdefault(match.group(1), match.start())
     if ext in HELPER_EXTS:
+        helpers = local_helpers(text)
         for match in HELPER_CALL.finditer(text):
-            if reads_setting(match.group(1)):
+            if reads_setting(match.group(1)) or match.group(1) in helpers:
                 names.setdefault(match.group(2), match.start())
     if ext == ".ts":
         for match in TS_NAME_LIST.finditer(text):

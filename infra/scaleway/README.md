@@ -7,7 +7,7 @@ metrics-server, the Scaleway CSI driver, Argo CD, optionally kube-prometheus-sta
 applications for staging and production.
 
 Both environments run every feature: uploads transcoded to HLS with thumbnails, live streaming on
-SFU worker VMs created on demand (with TURN), recording of lives and the merge of their segments,
+SFU worker VMs created on demand (with TURN), recording of lives and the merge of their segments, video montages,
 French subtitles every night and the search in their text, the chat, and Keycloak (step 7). The
 FFmpeg and Whisper workers run as pods on the worker nodes and pull their jobs from the queues
 (`charts/ochocast/files/queue-relay.py`): no serverless container or dedicated VM. The application
@@ -20,7 +20,7 @@ Each Terraform folder is an independent root module with its own state; take onl
 |---|---|
 | `cluster/` | private network, security groups, control plane and worker Instances (workers labelled for the media workers, see "Sizing"), Talos config, kubeconfig, optionally the site and SFU DNS records |
 | `datastores/` | managed PostgreSQL (private endpoint, high availability, 14 daily backups), per environment a database + user for the application and another for Keycloak, 4 buckets per environment with CORS, one storage key per environment (separate credentials, not isolation: see `docs/known-issues.md`) |
-| `queues/` | Queues (SQS) activation, per environment a transcode and a merge queue, each with a dead-letter queue (5 tries, 65-minute visibility timeout), a send-only key for the backend and a receive-only key for the relays |
+| `queues/` | Queues (SQS) activation, per environment a transcode, a merge and a montage render queue, each with a dead-letter queue (5 tries, 65-minute visibility timeout), a send-only key for the backend and a receive-only key for the relays |
 | `sfu-support/` | security group for on-demand SFU worker VMs, the control plane's API key (Instances only), coturn relay (+ DNS record) |
 | `modules/sfu-worker-security-group/` | used by `sfu-support` |
 | `platform/` | `install.sh`: pinned Helm releases (values in `*-values.yaml`) + Argo CD + Let's Encrypt issuer + the private CA of the internal HTTPS (`internal-ca.yaml`) |

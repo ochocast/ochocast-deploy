@@ -33,7 +33,7 @@ data:
       accountId = 000000000000
     }
     queues {
-      {{- range (list "transcode" "merge") }}
+      {{- range splitList "," (include "ochocast.queue.names" $) }}
       {{ . }}-dead {}
       {{ . }} {
         # Above a job's lease, so a job is never handed to two workers at once (the relay also asks

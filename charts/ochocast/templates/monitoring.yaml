@@ -68,7 +68,7 @@ spec:
   selector:
     matchExpressions:
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge] }
+      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge, ffmpeg-render] }
   podMetricsEndpoints:
     - port: relay-metrics
       path: /metrics

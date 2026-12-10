@@ -155,7 +155,7 @@ ingress:
   tls:
     enabled: true
 transcoding:
-  enabled: true      # bundled queue unless transcoding.queue.mode=external
+  enabled: true      # uploads, merges, montages; bundled queue unless transcoding.queue.mode=external
 transcription:
   enabled: true      # nightly subtitles; needs transcoding and an https objectStorage.endpoint
 ```

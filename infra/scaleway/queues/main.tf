@@ -1,12 +1,12 @@
-# Scaleway Queues (SQS API) for the chart's transcoding and merge workers
-# (transcoding.queue.mode=external): per environment, a transcode queue and a merge queue, each with
+# Scaleway Queues (SQS API) for the chart's transcoding, merge and montage render workers
+# (transcoding.queue.mode=external): per environment, a transcode, a merge and a render queue, each with
 # a dead-letter queue, a key pair for the backend that may only send, and one for the relays next
 # to the workers that may only receive (and delete what they received).
 # The workers run in the cluster and pull their jobs (charts/ochocast/files/queue-relay.py): no
 # serverless container or trigger is needed.
 
 locals {
-  purposes = ["transcode", "merge"]
+  purposes = ["transcode", "merge", "render"]
   queues = {
     for pair in setproduct(var.environments, local.purposes) :
     "${pair[0]}-${pair[1]}" => { environment = pair[0], purpose = pair[1] }

@@ -86,15 +86,19 @@ transcoding:
       region: fr-par
       transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode
       mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge
+      renderQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-render
       existingSecret: ochocast-queue           # keys: accessKey, secretKey (queues output backend_keys: send only)
       relayExistingSecret: ochocast-queue-relay  # keys: accessKey, secretKey (queues output relay_keys: receive only)
       maxReceiveCount: 5                   # the queues module's redrive policy
       # Watched by the relays' metrics: alert OchocastJobsDeadLettered (queues output dead_letter_queue_urls.production).
       transcodeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode-dead
       mergeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge-dead
+      renderDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-render-dead
   worker:
     nodeSelector: { ochocast.io/media: "true" }
   merge:
+    nodeSelector: { ochocast.io/media: "true" }
+  render:
     nodeSelector: { ochocast.io/media: "true" }
 
 # French subtitles every night at 02:00 (staging runs at 04:00: one batch at a time on the worker

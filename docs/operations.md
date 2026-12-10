@@ -152,9 +152,10 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
 
 ## Transcoding and subtitles
 
-- Jobs waiting in a queue: `kubectl logs deploy/<release>-ffmpeg-transcode -c relay`. A
-  job that keeps failing ends in the dead-letter queue (`transcode-dead`, `merge-dead`; with
-  `infra/scaleway/queues`, `ochocast-<env>-transcode-dead` and `ochocast-<env>-merge-dead`), which
+- Jobs waiting in a queue: `kubectl logs deploy/<release>-ffmpeg-transcode -c relay` (and
+  `-ffmpeg-merge`, `-ffmpeg-render`). A job that keeps failing ends in the dead-letter queue
+  (`transcode-dead`, `merge-dead`, `render-dead`; with `infra/scaleway/queues`,
+  `ochocast-<env>-<transcode|merge|render>-dead`), which
   the alert `OchocastJobsDeadLettered` reports (Monitoring, below).
 - Job pacing (`transcoding.jobs`) is checked against the queue: a claimed job is its worker's for
   `leaseSeconds` (3600), the queue hides a delivered message for `queue.visibilityTimeoutSeconds`
@@ -321,7 +322,7 @@ adds these alerts:
 | `OchocastBackupFailed` | a database backup job failed |
 | `OchocastBackupLate` (critical) | no successful backup for 26 hours |
 | `OchocastSFUAtCapacity` | the SFU workers stayed at `maxReplicas` for 15 minutes |
-| `OchocastJobsDeadLettered` | transcoding on: a transcode or merge job reached its dead-letter queue (it failed `maxReceiveCount` times) |
+| `OchocastJobsDeadLettered` | transcoding on: a transcode, merge or montage job reached its dead-letter queue (it failed `maxReceiveCount` times) |
 | `OchocastQueueRelayErrors` | transcoding on: a queue relay failed more than 3 receive or acknowledge calls in 15 minutes |
 | `OchocastQueueDepthUnknown` | transcoding on: the relays could not read the queue depths for 30 minutes |
 
@@ -330,10 +331,11 @@ With transcoding, `metrics.serviceMonitor.enabled` also adds a PodMonitor for th
 `ochocast_relay_errors_total{stage}`, and `ochocast_queue_messages` /
 `ochocast_queue_messages_in_flight` with `kind="main"` or `kind="dead_letter"`, read with
 `GetQueueAttributes` at most every 30 seconds. The bundled queue's dead-letter queues are watched
-by default; for an external queue give `transcoding.queue.external.transcodeDeadLetterQueueUrl` and
-`mergeDeadLetterQueueUrl` (its key then needs `GetQueueAttributes` on them). After fixing the cause
-of an alert on dead-lettered jobs, empty the dead-letter queue: the backend sends the transcoding
-jobs again by itself (`transcoding.jobs`), and organizers restart failed merges.
+by default; for an external queue give `transcoding.queue.external.transcodeDeadLetterQueueUrl`,
+`mergeDeadLetterQueueUrl` and `renderDeadLetterQueueUrl` (its key then needs `GetQueueAttributes` on
+them). After fixing the cause of an alert on dead-lettered jobs, empty the dead-letter queue: the
+backend sends the transcoding jobs again by itself (`transcoding.jobs`), organizers restart failed
+merges, and creators save a failed montage again.
 
 Route them to people in Alertmanager. Each pod also logs to stdout: ship them with your cluster's
 log collector (Loki, Elastic, your cloud's).

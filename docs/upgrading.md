@@ -24,6 +24,22 @@ and serves before an old one stops. SFU workers being replaced drain: they finis
 Rolling back: `helm rollback` restores the previous manifests but not the database. If the new
 version migrated the schema, restore the backup taken in step 2 instead (operations, "Backups").
 
+## From chart 0.6 to 0.7
+
+Video montages need a third queue. With the bundled queue (on-premises, `transcoding.queue.mode=bundled`)
+and Compose nothing is to do: the queue gets it at the upgrade. With an external queue the chart
+refuses to render until you either:
+
+- create a `render` queue with its dead-letter queue, like the merge queue (visibility timeout 3900 s,
+  the same `maxReceiveCount`), allowed to the backend's key (send) and the relays' key (receive), and
+  set `transcoding.queue.external.renderQueueUrl` (and `renderDeadLetterQueueUrl` for the alert).
+  With `infra/scaleway/queues`: `tofu apply` adds `ochocast-<env>-render` and its dead-letter queue,
+  then output `chart_values` gives the URL. Scaleway keys reach every queue of their project: no new key;
+- or set `transcoding.render.enabled=false`: saving a montage then answers 503.
+
+The render worker needs disk for about three times the largest original
+(`transcoding.render.workDirSizeLimit`, 20 GiB for the default `maxSourceBytes` of 5 GiB).
+
 ## From chart 0.5 to 0.6
 
 0.6 makes every feature work from an empty database and on every path (chart, Compose, on-premises,

@@ -1,23 +1,25 @@
 # Per environment, the chart's transcoding.queue.external values, then the two Secrets it reads.
 
 output "chart_values" {
-  description = "Per environment: transcoding.queue.external.{endpoint, region, transcodeQueueUrl, mergeQueueUrl} of the chart."
+  description = "Per environment: transcoding.queue.external.{endpoint, region, transcodeQueueUrl, mergeQueueUrl, renderQueueUrl} of the chart."
   value = {
     for e in var.environments : e => {
       endpoint          = local.sqs_endpoint
       region            = var.region
       transcodeQueueUrl = scaleway_mnq_sqs_queue.jobs["${e}-transcode"].url
       mergeQueueUrl     = scaleway_mnq_sqs_queue.jobs["${e}-merge"].url
+      renderQueueUrl    = scaleway_mnq_sqs_queue.jobs["${e}-render"].url
     }
   }
 }
 
 output "dead_letter_queue_urls" {
-  description = "Per environment: where jobs end after max_receive_count failures (transcode, merge)."
+  description = "Per environment: where jobs end after max_receive_count failures (transcode, merge, render)."
   value = {
     for e in var.environments : e => {
       transcode = scaleway_mnq_sqs_queue.dead_letter["${e}-transcode"].url
       merge     = scaleway_mnq_sqs_queue.dead_letter["${e}-merge"].url
+      render    = scaleway_mnq_sqs_queue.dead_letter["${e}-render"].url
     }
   }
 }

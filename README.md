@@ -95,9 +95,9 @@ docker compose down -v     # delete everything (accounts, videos) to start from 
 ```
 
 Live streaming is an add-on: `docker compose -f docker-compose.yml -f sfu.yml up -d --build`.
-Transcoding, merges of recorded lives and subtitles are another, over HTTPS even on your computer
+Transcoding, merges of recorded lives, video montages and subtitles are another, over HTTPS even on your computer
 (Caddy's own CA, which you trust once): `docker compose -f docker-compose.yml -f media.yml up -d --build`
-([`compose/README.md`](compose/README.md#transcoding-merges-and-subtitles)). Both can be combined.
+([`compose/README.md`](compose/README.md#transcoding-merges-montages-and-subtitles)). Both can be combined.
 To run on a real server with HTTPS, see [`compose/README.md`](compose/README.md).
 The steps above were last followed word for word on 2026-09-24 (first start: about 4 minutes).
 `tests/compose.sh` and the CI run them against the application's `main`, which is checked against
@@ -255,7 +255,7 @@ tests/scripts.sh     The chart's queue relay and worker controller against fake 
 tests/compose.sh     End-to-end test: Compose from empty, register, token, API call (needs docker)
 tests/k3d.sh         End-to-end test of the chart on a throwaway k3d cluster (needs k3d, helm)
 tests/images.sh      Anyone can pull the seven default images for appVersion (needs curl, jq)
-tests/media.sh       Transcoding, merges, subtitles and search over HTTPS on a throwaway k3d cluster (needs k3d, helm, espeak-ng)
+tests/media.sh       Transcoding, merges, montages, subtitles and search over HTTPS on a throwaway k3d cluster (needs k3d, helm, espeak-ng)
 tests/live.sh        A live on an armed track, recorded, and its segment played back, on Compose (needs docker, jq)
 tests/media-compose.sh  Compose with media.yml over HTTPS: upload in parts, HLS renditions played, subtitles made (needs docker, jq)
 tests/bootstrap.sh   Empty-database bootstrap on a real PostgreSQL: a used database is never synchronised (needs docker)

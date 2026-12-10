@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Media end-to-end test on a throwaway k3d cluster: transcoding, merging recorded lives, nightly
+# Media end-to-end test on a throwaway k3d cluster: transcoding, merging recorded lives, montages, nightly
 # subtitles and the search in their text, from an empty cluster and database. The application only
 # sends jobs over HTTPS, so the site is served over HTTPS here: a test CA (openssl) signs one
 # certificate for the site, the SFU and the S3 storage (SeaweedFS behind the same ingress), given to
@@ -12,7 +12,9 @@
 #      word of the transcript;
 #   3. two lives on an armed track (WHIP, recorder) give two segments; the organizer merges them,
 #      publishes the merge as a video, and it is transcoded;
-#   4. the same with network policies on (k3s enforces them).
+#   4. the render worker analyses the video's silences, then renders a montage of it (two passages,
+#      a text): viewers get the rendered HLS;
+#   5. the same with network policies on (k3s enforces them).
 # TLS_AT=edge: TLS is ended before the ingress, as by a cloud load balancer: a Caddy in front of
 # Traefik holds the certificate and sends plain HTTP on, and the chart gets
 # ingress.tls.terminatedUpstream instead of a certificate. The same checks run behind it.
@@ -41,7 +43,8 @@ diagnose() {
   k get pods,pvc -o wide 2>&1 | sed 's/^/  /'
   k get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/  /'
   for c in deploy/$rel-backend:backend deploy/$rel-ffmpeg-transcode:worker deploy/$rel-ffmpeg-transcode:relay \
-    deploy/$rel-ffmpeg-merge:worker deploy/$rel-ffmpeg-merge:relay statefulset/$rel-transcript:transcript \
+    deploy/$rel-ffmpeg-merge:worker deploy/$rel-ffmpeg-merge:relay deploy/$rel-ffmpeg-render:worker \
+    deploy/$rel-ffmpeg-render:relay statefulset/$rel-transcript:transcript \
     deploy/$rel-transcript-control:control deploy/$rel-queue:elasticmq $([ $tls_at = edge ] && echo deploy/edge:caddy); do
     echo "  [${c%%:*} ${c##*:}]"
     k logs "${c%%:*}" -c "${c##*:}" --tail 25 2>&1 | sed 's/^/    /'
@@ -78,10 +81,11 @@ wait_transcoded() {
 
 # $vid plays as HLS through the API: master playlist, every rendition playlist, and a segment of
 # each, the first one with video and audio. Says what failed on stdout.
+# hls_served [<URL pattern>]: the media URL expected (default: the upload's own master playlist).
 hls_served() {
-  local url dir master renditions r playlist seg n=0 probe
+  local url dir master renditions r playlist seg n=0 probe want=${1:-"$base/api/videos/media-content/$vid/master.m3u8"}
   url=$(api "videos/media/$vid")
-  [[ $url == "$base/api/videos/media-content/$vid/master.m3u8" ]] || { echo "media URL is not the HLS playlist: $url"; return 1; }
+  [[ $url == $want ]] || { echo "media URL is not the HLS playlist $want: $url"; return 1; }
   dir=${url%/*}
   master=$(curl_ "$url" | tr -d '\r')
   grep -q '^#EXTM3U' <<<"$master" && grep -q '^#EXT-X-STREAM-INF' <<<"$master" || { echo "master playlist: $(head -c 200 <<<"$master")"; return 1; }
@@ -185,6 +189,45 @@ record_live() { # record_live <segments expected after it>
     sleep 5
   done
   return 1
+}
+
+# Silence analysis, then a montage of $vid by its creator: two passages, a text on the first. The
+# render worker analyses, cuts, writes the text, joins and encodes; viewers then get the montage.
+edit_render() {
+  local job resp st version body _
+  renew_token
+  job=$(api "videos/$vid/edit/silence-analysis" -X POST | jq -r '.id // empty')
+  st=
+  for _ in $(seq 60); do
+    [ -n "$job" ] || break
+    resp=$(api "videos/$vid/edit/silence-analysis/$job")
+    st=$(jq -r '.status // empty' <<<"$resp" 2>/dev/null)
+    case $st in ready|failed) break ;; esac
+    sleep 5; renew_token
+  done
+  [ "$st" = ready ] && jq -e '.result.outcome != "no_audio"' <<<"$resp" >/dev/null \
+    && ok "render worker analysed the silences of the speech ($(jq -r '.result.outcome // "cuts"' <<<"$resp"))" \
+    || bad "silence analysis ${job:-refused}: $(head -c 300 <<<"${resp:-}")"
+  version=$(api "videos/$vid/edit" -X POST | jq -r '.version // empty')
+  [ -n "$version" ] && ok "montage started by the video's creator" || { bad "montage refused"; return 1; }
+  body=$(jq -nc --argjson v "$version" '{version: $v, segments: [
+    {sourceStart: 0, sourceEnd: 3, textLayers: [{content: "Démonstration", position: "bottom", color: "white", startOffset: 0, duration: 2}]},
+    {sourceStart: 4, sourceEnd: 6}]}')
+  resp=$(api "videos/$vid/edit" -X PUT -H 'Content-Type: application/json' -d "$body")
+  [ "$(jq -r '.renderStatus // empty' <<<"$resp" 2>/dev/null)" = pending ] \
+    && ok "montage saved, its render sent to the render queue" || { bad "montage save: $(head -c 300 <<<"$resp")"; return 1; }
+  for _ in $(seq 90); do
+    resp=$(api "videos/$vid/edit")
+    st=$(jq -r '.renderStatus // empty' <<<"$resp" 2>/dev/null)
+    case $st in ready|failed) break ;; esac
+    sleep 5; renew_token
+  done
+  [ "$st" = ready ] && jq -e '.renderedDuration >= 4 and .renderedDuration <= 6' <<<"$resp" >/dev/null \
+    && ok "render worker cut, titled and joined the passages ($(jq -r .renderedDuration <<<"$resp") s)" \
+    || { bad "montage render ${st:-missing}: $(jq -c '{renderStatus, renderError, renderedDuration}' <<<"$resp" 2>/dev/null)"; return 1; }
+  renew_token
+  resp=$(hls_served "$base/api/videos/media-content/$vid/e-*/master.m3u8") \
+    && ok "viewers get the montage as HLS ($resp)" || bad "montage HLS: $resp"
 }
 
 # Merges the track's first two segments as its organizer, waits for the merge worker, publishes
@@ -384,6 +427,7 @@ set_=(--set host=$host --set ingress.className=traefik --set trustedCA.configMap
   --set transcoding.enabled=true
   --set transcoding.worker.resources.requests.cpu=250m --set transcoding.worker.resources.requests.memory=512Mi
   --set transcoding.merge.resources.requests.cpu=250m --set transcoding.merge.resources.requests.memory=512Mi
+  --set transcoding.render.resources.requests.cpu=250m --set transcoding.render.resources.requests.memory=512Mi
   --set transcription.enabled=true --set transcription.worker.model=tiny --set-string "transcription.schedule=* * * * *"
   --set transcription.worker.resources.requests.cpu=500m --set transcription.worker.resources.requests.memory=1Gi)
 if [ $tls_at = edge ]; then
@@ -394,7 +438,7 @@ fi
 # The imported images exist only on the nodes: never pull them (the contract-<N> tag is pulled Always).
 [ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
 helm install $rel charts/ochocast -n $ns "${set_[@]}" --wait --timeout 15m >"$tmp/helm.log" 2>&1 \
-  && ok "helm install from an empty database: HTTPS (TLS ended by the $tls_at), transcoding, merging, subtitles, live recording" \
+  && ok "helm install from an empty database: HTTPS (TLS ended by the $tls_at), transcoding, merging, montages, subtitles, live recording" \
   || { bad "helm install"; tail -5 "$tmp/helm.log"; exit 1; }
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "site over HTTPS, certificate from the test CA" || bad "site over HTTPS"
@@ -412,6 +456,9 @@ upload_transcoded "Media test" && speech_vid=$vid
 echo "[subtitles and search]"
 [ -n "${speech_vid:-}" ] && vid=$speech_vid && check_subtitles
 
+echo "[montage]"
+[ -n "${speech_vid:-}" ] && vid=$speech_vid && edit_render
+
 echo "[merge of recorded lives]"
 renew_token
 create_event_track
@@ -426,7 +473,7 @@ echo "[network policies, enforced by k3s]"
 helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --timeout 5m \
   --set networkPolicy.enabled=true --set networkPolicy.ingressControllerNamespace=kube-system >/dev/null 2>&1 \
   && ok "every pod ready with policies on" || bad "a pod blocked by the policies"
-upload_transcoded "Media test with policies" && check_subtitles
+upload_transcoded "Media test with policies" && { check_subtitles; edit_render; }
 merge_publish "Merged live with policies"
 
 echo

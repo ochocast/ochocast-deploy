@@ -13,6 +13,18 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   `allowedPeerIPs` opens a private range. `tests/k3d.sh` allocates relays through it and checks it
   refuses to relay into the cluster network.
 - `media-e2e` runs twice: TLS ended by the ingress, and by a proxy in front of it.
+- Video montages (the application's video editor): a third FFmpeg worker in `render` mode
+  (`transcoding.render`, on by default with transcoding) behind its own queue, so a long render never
+  delays uploads or merges. It renders montages (cuts, texts) to HLS and runs the silence analysis
+  that proposes cuts. The bundled queue, Compose (`media.yml`), on-premises and `infra/scaleway/queues`
+  get a `render` queue with its dead-letter queue; the backend gets `VIDEO_EDIT_RENDER_*`, paced on
+  the queue like merges (`transcoding.jobs.renderMaxAttempts`). **External queues**: set
+  `transcoding.queue.external.renderQueueUrl` (or `transcoding.render.enabled=false`), see
+  [`docs/upgrading.md`](docs/upgrading.md#from-chart-06-to-07). `tests/media.sh` analyses a video,
+  renders a montage of it and plays the result.
+- `contract/check.py` finds settings read through a helper defined in the same file
+  (`const seconds = (name) => Number(process.env[name])`), whatever its name: four render settings
+  were missed before.
 
 ## 0.6.0
 

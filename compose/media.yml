@@ -1,10 +1,10 @@
 # Media add-on: transcoding of uploaded videos (HLS renditions), merging of recorded live segments,
-# and French subtitles made by Whisper every night.
+# rendering of video montages, and French subtitles made by Whisper every night.
 #   docker compose -f docker-compose.yml -f media.yml up -d --build          (add -f sfu.yml for lives)
 # Needs OCHOCAST_SCHEME=https and OCHOCAST_PUBLIC_PORT=443 in .env: the application only sends jobs,
 # accepts their results and downloads audio over HTTPS. On *.localhost Caddy signs the site with its
 # internal CA (trust it, compose/README.md); on a server, Let's Encrypt as usual.
-# The same components as the chart (transcoding, transcription): a queue, two FFmpeg workers each fed
+# The same components as the chart (transcoding, transcription): a queue, three FFmpeg workers each fed
 # by a relay, and the Whisper worker. Caddy serves the internal ones over HTTPS (media/media.caddy).
 
 x-hardened: &hardened
@@ -64,7 +64,7 @@ services:
         # Python reads one CA file: the public CAs plus Caddy's.
         cat /etc/ssl/certs/ca-certificates.crt "$$root" > /ca/bundle.crt
         chmod 644 /ca/root.crt /ca/bundle.crt
-        chown 1000:1000 /work/transcode /work/merge /work/transcript /models
+        chown 1000:1000 /work/transcode /work/merge /work/render /work/transcript /models
         echo "internal CA exported"
     cap_drop: [ALL]
     cap_add: [CHOWN]
@@ -74,6 +74,7 @@ services:
       - internal_ca:/ca
       - transcode_work:/work/transcode
       - merge_work:/work/merge
+      - render_work:/work/render
       - transcript_work:/work/transcript
       - whisper_models:/models
     depends_on:
@@ -189,6 +190,51 @@ services:
       ffmpeg-merge:
         condition: service_started
 
+  # The same image in render mode: renders video montages (cuts, texts) and analyses their silences.
+  ffmpeg-render:
+    <<: *hardened
+    image: ochocast-ffmpeg-worker:local
+    user: "1000:1000"
+    environment:
+      <<: *ffmpeg-env
+      FFMPEG_WORKER_MODE: render
+      # Largest original a montage is made from, in bytes. The work volume needs about three times that.
+      TRANSCODING_MAX_SOURCE_BYTES: ${RENDER_MAX_SOURCE_BYTES:-5368709120}
+    tmpfs:
+      - /tmp
+    volumes:
+      - render_work:/work/transcoding
+      - internal_ca:/etc/ochocast-ca:ro
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 4g }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+
+  render-relay:
+    <<: *hardened
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    user: "65534:65534"
+    command: ["python3", "-u", "/relay/queue-relay.py"]
+    environment:
+      <<: *relay-env
+      QUEUE_URL: https://caddy:8443/000000000000/render
+      WORKER_URL: http://ffmpeg-render:8080/
+    volumes:
+      - ./media/queue-relay.py:/relay/queue-relay.py:ro
+      - internal_ca:/etc/ochocast-ca:ro
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 64m }
+    depends_on:
+      media-init:
+        condition: service_completed_successfully
+      ffmpeg-render:
+        condition: service_started
+
   # Whisper on CPU, always on (its model stays in memory). The backend sends it each video's audio as
   # a pre-signed URL of s3.<host>, which it only downloads over HTTPS.
   transcript:
@@ -256,6 +302,11 @@ services:
       # again. Above what the queue may still deliver: 5 receives (maxReceiveCount) x 3900 s visibility.
       TRANSCODING_REDISPATCH_AFTER_SECONDS: "21600"
       RECORDING_MERGE_QUEUE_URL: https://caddy:8443/000000000000/merge
+      VIDEO_EDIT_RENDER_QUEUE_URL: https://caddy:8443/000000000000/render
+      # A montage render or silence analysis nothing ran for this long fails (its message is lost).
+      # Like the redispatch above: past what the queue may still deliver.
+      VIDEO_EDIT_RENDER_STALE_SECONDS: "21600"
+      VIDEO_EDIT_ANALYSIS_ENABLED: "true"
       TRANSCRIPTION_ENABLED: "true"
       TRANSCRIPTION_API_URL: https://caddy:8444
       TRANSCRIPT_API_KEY: ${TRANSCRIPT_API_KEY:?run ./gen-secrets.sh}
@@ -282,5 +333,6 @@ volumes:
   internal_ca:
   transcode_work:
   merge_work:
+  render_work:
   transcript_work:
   whisper_models:
