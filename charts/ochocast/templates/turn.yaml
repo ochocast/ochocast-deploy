@@ -65,8 +65,8 @@ spec:
             - --allowed-peer-ip={{ . }}
             {{- end }}
             - --no-cli
+            # No TLS listener (coturn 4.19 starts DTLS only with --dtls).
             - --no-tls
-            - --no-dtls
             - --pidfile=/var/tmp/turnserver.pid
             - --userdb=/var/tmp/turndb
             - --log-file=stdout
