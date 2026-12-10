@@ -2,6 +2,14 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
+## 0.7.0
+
+- `ingress.tls.terminatedUpstream`: TLS ended by a load balancer, CDN or tunnel in front of the
+  ingress (AWS ALB, Google Cloud load balancer, Cloudflare...). Public URLs stay https and every
+  feature works, transcoding and Scaleway recording included; the Ingresses get no certificate.
+  Before, such a setup sent http URLs to browsers and the backend refused to start with transcoding.
+- `media-e2e` runs twice: TLS ended by the ingress, and by a proxy in front of it.
+
 ## 0.6.0
 
 Every feature of the application works from an empty database, on every path: the chart, Compose,

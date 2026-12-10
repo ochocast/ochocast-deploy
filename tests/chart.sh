@@ -262,6 +262,15 @@ for args in "-f examples/values-minimal.yaml" "-f examples/values-external.yaml"
   res=$(helm template t . $args | python3 -c "$shape" 2>&1)
   [ -z "$res" ] && ok "well-formed ports and env: $args" || bad "malformed manifest ($args): $(head -3 <<<"$res")"
 done
+echo "[TLS ended before the ingress]"
+out=$(helm template t . -f examples/values-scaleway.yaml --set ingress.tls.enabled=false --set ingress.tls.terminatedUpstream=true 2>&1) \
+  && ok "every feature renders with TLS ended by a load balancer (transcoding, Scaleway recording)" || bad "terminatedUpstream refused: $(tail -1 <<<"$out")"
+[ "$(awk 'BEGIN{RS="\n---\n"} /kind: Ingress\n/' <<<"$out" | grep -c '^  tls:')" = 0 ] \
+  && ok "terminatedUpstream: the Ingresses have no tls section" || bad "terminatedUpstream: an Ingress asks for a certificate"
+grep -A1 'name: PUBLIC_API_URL' <<<"$out" | grep -q 'value: "https://' \
+  && grep -q 'name: KC_HOSTNAME, value: "https://' <<<"$out" \
+  && grep -q 'name: KEYCLOAK_SSL_REQUIRED, value: "external"' <<<"$out" \
+  && ok "terminatedUpstream: public URLs are https and Keycloak still requires HTTPS" || bad "terminatedUpstream public URLs"
 echo "[administrators]"
 helm template t . -f examples/values-minimal.yaml | contains 'name: t-ochocast-admins$' && bad "admins job without admins" || ok "no admins job unless admins are listed"
 for f in values-minimal values-external; do

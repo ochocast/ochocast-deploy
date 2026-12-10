@@ -69,7 +69,7 @@ internalTLS: { existingSecret: ochocast-internal-tls }  # with Argo CD (operatio
 
 ingress:
   className: ...
-  tls: { clusterIssuer: letsencrypt }
+  tls: { clusterIssuer: letsencrypt }   # or, TLS ended by a load balancer in front: { enabled: false, terminatedUpstream: true }
 
 networkPolicy: { enabled: true } # with a CNI that enforces them, and an ingress controller behind a Service
 

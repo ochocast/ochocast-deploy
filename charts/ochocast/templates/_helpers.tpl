@@ -30,12 +30,18 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s/%s:%s" (trimSuffix "/" .root.Values.image.registry) .image.repository (default (include "ochocast.tag" .root) .image.tag) -}}
 {{- end -}}
 
+{{/* "true" when browsers reach the site over HTTPS: TLS ended by the ingress (ingress.tls.enabled)
+     or before it, by a load balancer, CDN or tunnel (ingress.tls.terminatedUpstream). */}}
+{{- define "ochocast.publicTLS" -}}
+{{- if or .Values.ingress.tls.enabled .Values.ingress.tls.terminatedUpstream }}true{{ end -}}
+{{- end -}}
+
 {{- define "ochocast.scheme" -}}
-{{- if .Values.ingress.tls.enabled }}https{{ else }}http{{ end -}}
+{{- if include "ochocast.publicTLS" . }}https{{ else }}http{{ end -}}
 {{- end -}}
 
 {{- define "ochocast.publicPort" -}}
-{{- if .Values.ingress.publicPort }}{{ .Values.ingress.publicPort }}{{ else if .Values.ingress.tls.enabled }}443{{ else }}80{{ end -}}
+{{- if .Values.ingress.publicPort }}{{ .Values.ingress.publicPort }}{{ else if include "ochocast.publicTLS" . }}443{{ else }}80{{ end -}}
 {{- end -}}
 
 {{/* "scheme://<hostname>[:port]": the port only when it is not the scheme's standard one. */}}

@@ -13,6 +13,9 @@
 #   3. two lives on an armed track (WHIP, recorder) give two segments; the organizer merges them,
 #      publishes the merge as a video, and it is transcoded;
 #   4. the same with network policies on (k3s enforces them).
+# TLS_AT=edge: TLS is ended before the ingress, as by a cloud load balancer: a Caddy in front of
+# Traefik holds the certificate and sends plain HTTP on, and the chart gets
+# ingress.tls.terminatedUpstream instead of a certificate. The same checks run behind it.
 # Usage: tests/media.sh   (needs k3d, kubectl, helm, docker, curl, openssl, jq, espeak-ng; host port 443 free)
 #        LOCAL_IMAGES=1 tests/media.sh uses ochocast-{frontend,backend,sfu-controlplane,sfu,live-recorder,
 #        ffmpeg-worker,transcript}:local (built from the application, as the CI does) instead of the
@@ -22,6 +25,8 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 cd "$(dirname "$0")/.."
 
+tls_at=${TLS_AT:-ingress}
+case $tls_at in ingress|edge) ;; *) echo "TLS_AT must be ingress or edge" >&2; exit 2 ;; esac
 cluster=ochocast-media ns=ochocast rel=ochocast host=ochocast.test base=https://ochocast.test
 # Whisper reads French (the backend asks for it): this sentence, and a word of it to search for,
 # one the "tiny" model hears in espeak-ng's voice ("chocolat" comes out as "chocorat").
@@ -211,7 +216,9 @@ merge_publish() { # merge_publish <title>
 command -v espeak-ng >/dev/null || { echo "espeak-ng is needed to make the spoken test video (apt-get install espeak-ng)" >&2; exit 1; }
 
 echo "[cluster]"
-k3d cluster create $cluster -p "443:443@loadbalancer" --wait \
+# With TLS_AT=edge, host port 443 goes to the edge proxy's LoadBalancer port (8443), not to Traefik.
+lb_port=443; [ $tls_at = edge ] && lb_port=8443
+k3d cluster create $cluster -p "443:$lb_port@loadbalancer" --wait \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false >"$tmp/k3d.log" 2>&1 \
   && k3d kubeconfig get $cluster >"$KUBECONFIG" && ok "k3d cluster" || { bad "k3d cluster"; tail -5 "$tmp/k3d.log"; exit 1; }
 app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
@@ -224,11 +231,12 @@ if [ -n "${LOCAL_IMAGES:-}" ]; then
   done
   k3d image import -c $cluster "${imgs[@]}" >/dev/null 2>&1 && ok "local images imported as the chart defaults" || bad "image import"
 fi
-# Pods reach the public names through Traefik, as browsers do.
+# Pods reach the public names as browsers do: through Traefik, or through the edge proxy.
+front=traefik.kube-system.svc.cluster.local; [ $tls_at = edge ] && front=edge.$ns.svc.cluster.local
 kubectl -n kube-system create configmap coredns-custom --from-literal=ochocast.override="
-rewrite name exact $host traefik.kube-system.svc.cluster.local
-rewrite name exact s3.$host traefik.kube-system.svc.cluster.local
-rewrite name exact sfu.$host traefik.kube-system.svc.cluster.local" >/dev/null
+rewrite name exact $host $front
+rewrite name exact s3.$host $front
+rewrite name exact sfu.$host $front" >/dev/null
 kubectl -n kube-system rollout restart deploy/coredns >/dev/null
 
 echo "[test CA and certificate]"
@@ -247,6 +255,55 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Ochocast test CA" \
 kubectl create namespace $ns >/dev/null
 k create secret tls $rel-tls --cert="$tmp/tls.crt" --key="$tmp/tls.key" >/dev/null
 k create configmap ochocast-ca --from-file=ca.crt="$tmp/ca.crt" >/dev/null
+if [ $tls_at = edge ]; then
+  echo "[edge proxy ending TLS]"
+  # Stands for a cloud load balancer: ends TLS with the site certificate and sends plain HTTP to
+  # Traefik, Host kept. Traefik does not trust its X-Forwarded-Proto (the default of most ingress
+  # controllers), so the chart cannot rely on it. It listens on 443 so that the chart's egress
+  # policy (port 443 to anywhere) lets the pods reach it as they would reach a load balancer.
+  caddy_image=$(sed -n 's/^ *image: \(caddy:.*\)$/\1/p' compose/docker-compose.yml | head -1)
+  k apply -f - >/dev/null <<EDGE
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: edge }
+data:
+  Caddyfile: |
+    { auto_https off }
+    https://:443 {
+      tls /certs/tls.crt /certs/tls.key
+      reverse_proxy traefik.kube-system.svc.cluster.local:80
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: edge }
+spec:
+  selector: { matchLabels: { app: edge } }
+  template:
+    metadata: { labels: { app: edge } }
+    spec:
+      containers:
+        - name: caddy
+          image: $caddy_image
+          volumeMounts:
+            - { name: config, mountPath: /etc/caddy }
+            - { name: certs, mountPath: /certs }
+      volumes:
+        - { name: config, configMap: { name: edge } }
+        - { name: certs, secret: { secretName: $rel-tls } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: edge }
+spec: { selector: { app: edge }, ports: [{ port: 443 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: edge-lb }
+spec: { type: LoadBalancer, selector: { app: edge }, ports: [{ port: 8443, targetPort: 443 }] }
+EDGE
+  k rollout status deploy/edge --timeout=3m >/dev/null && ok "edge proxy ends TLS in front of Traefik" || bad "edge proxy"
+fi
 
 echo "[test S3 over HTTPS]"
 k create secret generic ochocast-s3 --from-literal=accessKey=ochocast --from-literal=secretKey="$(openssl rand -hex 24)" >/dev/null
@@ -293,7 +350,7 @@ metadata:
     traefik.ingress.kubernetes.io/router.middlewares: $ns-s3-headers@kubernetescrd
 spec:
   ingressClassName: traefik
-  tls: [{ hosts: [s3.$host], secretName: $rel-tls }]
+$([ $tls_at = ingress ] && echo "  tls: [{ hosts: [s3.$host], secretName: $rel-tls }]")
   rules:
     - host: s3.$host
       http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: s3, port: { number: 9000 } } } }] }
@@ -314,8 +371,7 @@ code=$(curl_ -o /dev/null -w '%{http_code}' "https://s3.$host/ochocast-media/non
 
 echo "[install]"
 # Small requests: the runner has 4 cores. The subtitle batch runs every minute instead of every night.
-set_=(--set host=$host --set ingress.className=traefik
-  --set ingress.tls.secretName=$rel-tls --set ingress.tls.sfuSecretName=$rel-tls --set trustedCA.configMap=ochocast-ca
+set_=(--set host=$host --set ingress.className=traefik --set trustedCA.configMap=ochocast-ca
   --set objectStorage.endpoint=https://s3.$host --set objectStorage.region=us-east-1 --set objectStorage.existingSecret=ochocast-s3
   --set objectStorage.partChecksum=etag --set oidc.bundled.registrationAllowed=true
   --set recorder.enabled=true --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.$host --set sfu.kubernetes.autoscaling.maxReplicas=1
@@ -324,10 +380,15 @@ set_=(--set host=$host --set ingress.className=traefik
   --set transcoding.merge.resources.requests.cpu=250m --set transcoding.merge.resources.requests.memory=512Mi
   --set transcription.enabled=true --set transcription.worker.model=tiny --set-string "transcription.schedule=* * * * *"
   --set transcription.worker.resources.requests.cpu=500m --set transcription.worker.resources.requests.memory=1Gi)
+if [ $tls_at = edge ]; then
+  set_+=(--set ingress.tls.enabled=false --set ingress.tls.terminatedUpstream=true)
+else
+  set_+=(--set ingress.tls.secretName=$rel-tls --set ingress.tls.sfuSecretName=$rel-tls)
+fi
 # The imported images exist only on the nodes: never pull them (the contract-<N> tag is pulled Always).
 [ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
 helm install $rel charts/ochocast -n $ns "${set_[@]}" --wait --timeout 15m >"$tmp/helm.log" 2>&1 \
-  && ok "helm install from an empty database: HTTPS, transcoding, merging, subtitles, live recording" \
+  && ok "helm install from an empty database: HTTPS (TLS ended by the $tls_at), transcoding, merging, subtitles, live recording" \
   || { bad "helm install"; tail -5 "$tmp/helm.log"; exit 1; }
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
 [ "$(curl_ -o /dev/null -w '%{http_code}' $base/)" = 200 ] && ok "site over HTTPS, certificate from the test CA" || bad "site over HTTPS"

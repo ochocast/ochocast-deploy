@@ -298,7 +298,8 @@
             "enabled": { "type": "boolean" },
             "secretName": { "type": "string" },
             "sfuSecretName": { "type": "string" },
-            "clusterIssuer": { "type": "string" }
+            "clusterIssuer": { "type": "string" },
+            "terminatedUpstream": { "type": "boolean" }
           }
         }
       }

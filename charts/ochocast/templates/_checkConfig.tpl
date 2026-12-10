@@ -35,8 +35,8 @@
 {{- if and (not $v.recorder.enabled) (not $v.recorder.sharedSecret.existingSecret) -}}
 {{- fail "backend.recordingUrl needs recorder.sharedSecret.existingSecret: a Secret with the RECORDING_SHARED_SECRET of your recorder under \"secret\"" -}}
 {{- end -}}
-{{- if and (eq $v.sfu.mode "scaleway") (not $v.ingress.tls.enabled) -}}
-{{- fail "recording with sfu.mode=scaleway needs ingress.tls.enabled: worker VMs send the recording and webhook secrets to the backend over the Internet" -}}
+{{- if and (eq $v.sfu.mode "scaleway") (not (include "ochocast.publicTLS" .)) -}}
+{{- fail "recording with sfu.mode=scaleway needs ingress.tls.enabled (or ingress.tls.terminatedUpstream): worker VMs send the recording and webhook secrets to the backend over the Internet" -}}
 {{- end -}}
 {{- if lt (int (trimSuffix "Gi" $v.backend.recordingUploadSizeLimit)) 8 -}}
 {{- fail "backend.recordingUploadSizeLimit must be at least 8Gi: one recording segment can reach 8 GB, and a pod past its limit is evicted" -}}
@@ -92,8 +92,8 @@
 {{- if $v.transcoding.enabled -}}
 {{- /* PUBLIC_API_URL (HLS playlist URLs for browsers) follows the ingress scheme: the backend
      refuses to start with a queue unless it is https, whatever URL the workers report to. */ -}}
-{{- if not $v.ingress.tls.enabled -}}
-{{- fail "transcoding.enabled needs ingress.tls.enabled: the backend refuses to start with a queue unless its public URL (PUBLIC_API_URL, built from the ingress scheme) is https; transcoding.backendUrl only changes where workers send results" -}}
+{{- if not (include "ochocast.publicTLS" .) -}}
+{{- fail "transcoding.enabled needs ingress.tls.enabled, or ingress.tls.terminatedUpstream when a load balancer in front of the ingress ends TLS: the backend refuses to start with a queue unless its public URL (PUBLIC_API_URL, built from the ingress scheme) is https; transcoding.backendUrl only changes where workers send results" -}}
 {{- end -}}
 {{- if and $v.transcoding.backendUrl (not (hasPrefix "https://" $v.transcoding.backendUrl)) -}}
 {{- fail "transcoding.backendUrl must be an https URL ending in /api" -}}

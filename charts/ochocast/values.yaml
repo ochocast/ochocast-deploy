@@ -545,6 +545,11 @@ ingress:
     sfuSecretName: ""
     # -- cert-manager ClusterIssuer to request the certificate from. Empty = you provide the Secret.
     clusterIssuer: ""
+    # -- With enabled: false, browsers still use HTTPS: a load balancer, CDN or tunnel in front of the
+    # ingress ends TLS (AWS ALB, Google Cloud load balancer, Cloudflare...) and sends plain HTTP to it.
+    # Public URLs are https, the Ingresses have no tls section. Only for traffic that reaches the
+    # ingress through that proxy: the ingress port must not be open to the Internet.
+    terminatedUpstream: false
 
 networkPolicy:
   # -- Default-deny policies around the release. Only useful if your CNI enforces NetworkPolicy
