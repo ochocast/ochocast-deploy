@@ -42,7 +42,7 @@ diagnose() {
   k get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/  /'
   for c in deploy/$rel-backend:backend deploy/$rel-ffmpeg-transcode:worker deploy/$rel-ffmpeg-transcode:relay \
     deploy/$rel-ffmpeg-merge:worker deploy/$rel-ffmpeg-merge:relay statefulset/$rel-transcript:transcript \
-    deploy/$rel-transcript-control:control deploy/$rel-queue:elasticmq; do
+    deploy/$rel-transcript-control:control deploy/$rel-queue:elasticmq $([ $tls_at = edge ] && echo deploy/edge:caddy); do
     echo "  [${c%%:*} ${c##*:}]"
     k logs "${c%%:*}" -c "${c##*:}" --tail 25 2>&1 | sed 's/^/    /'
   done
@@ -268,7 +268,9 @@ kind: ConfigMap
 metadata: { name: edge }
 data:
   Caddyfile: |
-    { auto_https off }
+    {
+      auto_https off
+    }
     https://:443 {
       tls /certs/tls.crt /certs/tls.key
       reverse_proxy traefik.kube-system.svc.cluster.local:80
@@ -285,6 +287,7 @@ spec:
       containers:
         - name: caddy
           image: $caddy_image
+          readinessProbe: { tcpSocket: { port: 443 }, periodSeconds: 2 }
           volumeMounts:
             - { name: config, mountPath: /etc/caddy }
             - { name: certs, mountPath: /certs }
@@ -302,7 +305,10 @@ kind: Service
 metadata: { name: edge-lb }
 spec: { type: LoadBalancer, selector: { app: edge }, ports: [{ port: 8443, targetPort: 443 }] }
 EDGE
-  k rollout status deploy/edge --timeout=3m >/dev/null && ok "edge proxy ends TLS in front of Traefik" || bad "edge proxy"
+  # Ready and still running a little later: a bad Caddyfile only fails once Caddy reads it.
+  k rollout status deploy/edge --timeout=3m >/dev/null && sleep 10 \
+    && [ "$(k get pods -l app=edge -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')" = 0 ] \
+    && ok "edge proxy ends TLS in front of Traefik" || { bad "edge proxy: $(k logs deploy/edge --tail 5 2>&1 | tr '\n' ' ')"; exit 1; }
 fi
 
 echo "[test S3 over HTTPS]"
