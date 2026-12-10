@@ -275,6 +275,7 @@ echo "[bundled TURN relay]"
 out=$(helm template t . -f examples/values-onprem.yaml --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=turn.example.org)
 turn=$(workload "$out" Deployment t-ochocast-turn)
 grep -q 'hostNetwork: true' <<<"$turn" && grep -q 'readOnlyRootFilesystem: true' <<<"$turn" \
+  && grep -q 'add: \["NET_BIND_SERVICE"\]' <<<"$turn" \
   && grep -q -- '--denied-peer-ip=10.0.0.0-10.255.255.255' <<<"$turn" && grep -q -- '--denied-peer-ip=169.254.0.0-169.254.255.255' <<<"$turn" \
   && ok "coturn on the node's network, hardened, refusing private and link-local peers" || bad "bundled coturn"
 [ -n "$(workload "$out" Secret t-ochocast-turn)" ] && ok "TURN user and password generated" || bad "no generated TURN Secret"
