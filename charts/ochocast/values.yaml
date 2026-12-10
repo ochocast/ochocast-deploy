@@ -5,6 +5,11 @@
 # -- REQUIRED. Public hostname. The frontend is served on /, the API on /api, the chat on /socket.io.
 host: ""
 
+# -- E-mail addresses of the application's administrators (site configuration, deleting any video,
+# search over every video). Each one gets the role within 5 minutes of its first sign-in, from a
+# small CronJob (files/admins.sql). Removing an address demotes nobody: do it in the database.
+admins: []
+
 image:
   # -- Registry holding the application's images. The default is the images this repository builds
   # from github.com/ochocast/ochocast; set your own if you build them (docs/operations.md, "Images").
@@ -242,6 +247,17 @@ sfu:
   # sfu.mode=external: give the value your workers use, and set their BACKEND_URL to this site's public URL.
   webhookSecret:
     existingSecret: ""
+  # -- A TURN relay (coturn...) for streamers and viewers whose network blocks the workers' UDP range:
+  # TURN_SERVER, TURN_USERNAME and TURN_PASSWORD of the SFU workers, with sfu.mode kubernetes or
+  # scaleway (the control plane copies them to each worker VM; set here, they replace those of
+  # sfu.scaleway.credentialsSecret). Empty urls: STUN only.
+  turn:
+    # -- TURN URLs, e.g. ["turn:turn.example.org:3478?transport=udp", "turns:turn.example.org:5349?transport=tcp"]
+    urls: []
+    # -- Secret with the TURN user under usernameKey and its password under passwordKey. REQUIRED with urls.
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
   external:
     # -- Control plane URL, e.g. https://sfu.example.org
     url: ""
@@ -345,14 +361,18 @@ transcoding:
   # "helm template" workflow).
   existingSecret: ""
   # -- The URL workers send results to, with /api. Empty = the site's public URL: workers come in
-  # through the ingress like browsers do, so network policies need nothing more. Must be https.
+  # through the ingress like browsers do, so network policies need nothing more. Must be https, and
+  # does not replace ingress.tls.enabled (the backend's own public URL must be https too).
   backendUrl: ""
   queue:
     # -- bundled: an ElasticMQ queue in the release (SQS API, memory only: after a restart the backend
-    # sends again the jobs nobody claimed, after TRANSCODING_REDISPATCH_AFTER_SECONDS, 2 h by default).
+    # sends again the jobs nobody claimed, after transcoding.jobs.redispatchAfterSeconds).
     # external: a queue service that speaks the SQS query API over HTTPS, such as Scaleway Queues or AWS
     # SQS. In both modes the workers pull their jobs from it: no serverless trigger is needed.
     mode: bundled
+    # -- A message given to a worker stays hidden from the others this long (the relay asks for it on
+    # each receive, with either queue). At least transcoding.jobs.leaseSeconds + 60.
+    visibilityTimeoutSeconds: 3900
     bundled:
       image: softwaremill/elasticmq-native:1.7.1@sha256:e4580ab9ad1bd5cd37b4ba04911bc5ccc8cd2d9ab4de56ece65acee71c24e05c
       # -- A message given to a worker this many times without success goes to the dead-letter queue.
@@ -364,13 +384,41 @@ transcoding:
       # -- SQS endpoint, e.g. https://sqs.mnq.fr-par.scaleway.com or https://sqs.eu-west-3.amazonaws.com
       endpoint: ""
       region: ""
-      # -- Queue URLs. Each needs a dead-letter queue (redrive policy) and a visibility timeout of at
-      # least 3900 seconds, above a job's deadline.
+      # -- Queue URLs. Each needs a dead-letter queue (redrive policy); the relay sets the visibility
+      # timeout of each message it receives (visibilityTimeoutSeconds).
       transcodeQueueUrl: ""
       # -- Needed for transcoding.merge.enabled.
       mergeQueueUrl: ""
-      # -- Secret with "accessKey" and "secretKey": allowed to send to, receive from and delete from both queues.
+      # -- Secret with "accessKey" and "secretKey", read by the backend: allowed to send to both queues
+      # (and to receive from and delete from them when relayExistingSecret is empty).
       existingSecret: ""
+      # -- The maxReceiveCount of your queues' redrive policy: the chart checks the job settings against it.
+      maxReceiveCount: 5
+      # -- URLs of the two dead-letter queues, for the relays' metrics and the alert on failed jobs
+      # (the key needs GetQueueAttributes on them). Empty: not watched.
+      transcodeDeadLetterQueueUrl: ""
+      mergeDeadLetterQueueUrl: ""
+      # -- Optional Secret with "accessKey" and "secretKey" for the relays next to the workers: allowed to
+      # receive from and delete from both queues. Empty = the relays use existingSecret. Lets the backend's
+      # key only send (infra/scaleway/queues makes both).
+      relayExistingSecret: ""
+  # -- How the backend paces jobs. The chart refuses values that do not fit the queue.
+  jobs:
+    # -- TRANSCODING_LEASE_SECONDS and RECORDING_MERGE_LEASE_SECONDS: a claimed job is its worker's for
+    # this long. Above the workers' deadline (TRANSCODING_JOB_TIMEOUT_MS, 3300 s at most) + 30 s, and
+    # 60 s or more below queue.visibilityTimeoutSeconds, so a message seen again finds the lease over.
+    leaseSeconds: 3600
+    # -- TRANSCODING_MAX_ATTEMPTS: claims of one video's job, all its messages together, before it fails.
+    maxAttempts: 10
+    # -- RECORDING_MERGE_MAX_ATTEMPTS: claims of one merge before it fails. At most the queue's
+    # maxReceiveCount (a merge is never sent again: its message would reach the dead-letter queue
+    # first). 0 = maxReceiveCount.
+    mergeMaxAttempts: 0
+    # -- TRANSCODING_REDISPATCH_AFTER_SECONDS: a job still unclaimed this long after it was sent is sent
+    # again. Above maxReceiveCount x visibilityTimeoutSeconds, the longest the queue keeps trying a
+    # message, or jobs merely late are duplicated. 0 = (maxReceiveCount + 1) x visibilityTimeoutSeconds
+    # (23400 s, 6.5 h, by default).
+    redispatchAfterSeconds: 0
   # -- Pulls a job from the queue and posts it to the worker next to it (files/queue-relay.py).
   relay:
     image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
@@ -393,6 +441,9 @@ transcoding:
     resources:
       requests: { cpu: 1000m, memory: 1Gi }
       limits: { cpu: 4000m, memory: 4Gi }
+    # -- Where the workers run, e.g. nodes with more CPU and disk. Empty = the chart's nodeSelector and tolerations.
+    nodeSelector: {}
+    tolerations: []
   merge:
     # -- A worker that joins the segments of a recorded live into one video. Without it, merging answers 503.
     enabled: true
@@ -405,11 +456,14 @@ transcoding:
     resources:
       requests: { cpu: 1000m, memory: 1Gi }
       limits: { cpu: 4000m, memory: 4Gi }
+    # -- Empty = the chart's nodeSelector and tolerations.
+    nodeSelector: {}
+    tolerations: []
 
 # -- Automatic French subtitles (Whisper) for uploaded videos, in a nightly batch, and the search in
 # their text. Needs transcoding.enabled (the workers extract the audio) and an https
 # objectStorage.endpoint (the worker downloads the audio from a pre-signed URL). The worker runs as a
-# Deployment of the release, scaled from 0 to 1 pod for each batch by a small controller
+# StatefulSet of the release, scaled from 0 to 1 pod for each batch by a small controller
 # (files/worker-control.py), so it costs nothing between batches.
 transcription:
   enabled: false

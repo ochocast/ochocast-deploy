@@ -1,0 +1,19 @@
+# Not a sealed Secret: cert-manager writes the Secret "ochocast-internal-tls" (tls.crt, tls.key, ca.crt)
+# from this Certificate, signed by the platform's private CA (../../../../platform/internal-ca.yaml).
+# The chart reads it as internalTLS.existingSecret. The names are the Services of the release
+# "ochocast-production" that serve HTTPS inside the namespace (tests/chart.sh checks them).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ochocast-internal-tls
+  namespace: production
+spec:
+  secretName: ochocast-internal-tls
+  # As long as the certificate the chart generates without Argo CD: the TLS sidecars read it once, at start.
+  duration: 87600h
+  privateKey: { algorithm: ECDSA, size: 256 }
+  issuerRef: { name: ochocast-internal, kind: ClusterIssuer }
+  dnsNames:
+    - ochocast-production-transcript
+    - ochocast-production-transcript-control
+    - ochocast-production-queue

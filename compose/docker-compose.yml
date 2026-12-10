@@ -1,5 +1,6 @@
 # Ochocast on one machine. Start with:  ./gen-secrets.sh && docker compose up -d --build
 # Live streaming is an add-on:          docker compose -f docker-compose.yml -f sfu.yml up -d --build
+# Transcoding and subtitles too:        docker compose -f docker-compose.yml -f media.yml up -d --build
 name: ochocast
 
 services:
@@ -64,7 +65,7 @@ services:
       STOCK_BRANDING_BUCKET: branding
       CONTROL_PLANE_URL: ${OCHOCAST_SFU_URL:-}
       # Browsers upload videos in parts straight to S3. SeaweedFS does not return per-part SHA-256
-      # checksums, so the backend checks the parts by ETag. No transcoding: videos play as uploaded.
+      # checksums, so the backend checks the parts by ETag. Without media.yml, videos play as uploaded.
       UPLOAD_CHECKSUM_MODE: etag
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
@@ -77,11 +78,12 @@ services:
       s3-init:
         condition: service_completed_successfully
 
-  # One-shot: on an empty database, creates the schema the migrations cannot build from zero, then
-  # the content search tables that only a migration creates (db-search-schema.js).
+  # One-shot: on an empty database, runs the migrations in an order that works from zero (their
+  # history does not); on a database an older version built from the entities, creates what only
+  # migrations create (db-search-schema.js, db-repair.js). The backend migrates at start as usual.
   db-bootstrap:
     image: ochocast-backend:local
-    entrypoint: ["sh", "-c", "sh /db-bootstrap.sh && node /db-search-schema.js"]
+    entrypoint: ["sh", "-c", "sh /db-bootstrap.sh && node /db-search-schema.js && node /db-repair.js"]
     environment:
       PG_HOST: postgres
       PG_PORT: "5432"
@@ -90,6 +92,8 @@ services:
       PG_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./backend/db-bootstrap.sh:/db-bootstrap.sh:ro
+      - ./backend/db-replay.js:/db-replay.js:ro
+      - ./backend/db-repair.js:/db-repair.js:ro
       - ./backend/db-search-schema.js:/db-search-schema.js:ro
     depends_on:
       postgres:
@@ -133,6 +137,31 @@ services:
         done
     volumes:
       - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The application's administrators: the addresses in ADMIN_EMAILS get the role within 5 minutes
+  # of their first sign-in (postgres/admins.sql, the chart's admins.sql). It never demotes anyone.
+  admins:
+    image: postgres:15.17-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ochocast
+      PGDATABASE: ochocast
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          [ -z "$$ADMIN_EMAILS" ] || psql -X -tA -v ON_ERROR_STOP=1 -v emails="$$ADMIN_EMAILS" -f /admins.sql \
+            || echo "admins FAILED" >&2
+          sleep 300
+        done
+    volumes:
+      - ./postgres/admins.sql:/admins.sql:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -16,6 +16,8 @@
 #   OCHOCAST_REF  the application branch, tag or commit to deploy, fetched from OCHOCAST_SRC's origin.
 #                 Default: main. Re-running deploys the newest commit of it.
 #   STATE_DIR     where the CA and the storage key are kept. Default ~/.local/share/ochocast-onprem.
+#   ADMIN_EMAILS  comma-separated e-mail addresses of the application's administrators: each gets the
+#                 role within 5 minutes of its first sign-in (chart value "admins"). Default: none.
 # Re-running it upgrades the release in place and keeps data, CA and passwords.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -187,8 +189,11 @@ if k get secret $rel-postgresql >/dev/null 2>&1 && [ -z "$(k get secret $rel-pos
   keep=(--set postgresql.bundled.superuser=ochocast --set oidc.bundled.database.dedicated=false)
   echo "  existing database from chart 0.2: layout kept"
 fi
+admins=()
+[ -z "${ADMIN_EMAILS:-}" ] || admins=(--set "admins={${ADMIN_EMAILS// /}}")
 # OCHOCAST_SIGNUP=true opens self sign-up (read on the first install only; later, the admin console).
 helm upgrade --install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-onprem.yaml ${keep[@]+"${keep[@]}"} \
+  ${admins[@]+"${admins[@]}"} \
   --set oidc.bundled.registrationAllowed="${OCHOCAST_SIGNUP:-false}" \
   --set host="$DOMAIN" \
   --set objectStorage.endpoint="https://s3.$DOMAIN:$HTTPS_PORT" \
@@ -212,5 +217,6 @@ On your computer, trust the CA once (macOS):
   sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ~/Downloads/ochocast-ca.crt
 Then open $base and sign in. Accounts: Keycloak admin console (NOTES of "helm status $rel -n $ns"),
 or rerun a first install with OCHOCAST_SIGNUP=true to let people register themselves.
+Administrators: rerun with ADMIN_EMAILS=you@example.org (role given within 5 minutes of sign-in).
 Check: infra/onprem/smoke.sh   Load the SFU to watch it scale: infra/onprem/load.sh
 EOF

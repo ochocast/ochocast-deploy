@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the chart's scripts (queue relay, transcription controller) against fake services, over TLS
-# with the certificate the chart generates. Needs helm and Python 3.11+. No cluster, no Docker.
+# with the certificate the chart generates, and the settings contract/check.py finds in application
+# sources. Needs helm and Python 3.11+. No cluster, no Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)

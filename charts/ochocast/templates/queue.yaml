@@ -36,8 +36,9 @@ data:
       {{- range (list "transcode" "merge") }}
       {{ . }}-dead {}
       {{ . }} {
-        # Above a job's deadline (55 minutes), so a job is never handed to two workers at once.
-        defaultVisibilityTimeout = 3900 seconds
+        # Above a job's lease, so a job is never handed to two workers at once (the relay also asks
+        # for it on each receive).
+        defaultVisibilityTimeout = {{ int $.Values.transcoding.queue.visibilityTimeoutSeconds }} seconds
         receiveMessageWait = 0 seconds
         deadLettersQueue {
           name = "{{ . }}-dead"
@@ -67,15 +68,17 @@ spec:
       labels:
         {{- include "ochocast.selectorLabels" (dict "root" . "component" "queue") | nindent 8 }}
       annotations:
-        checksum/config: {{ printf "%d" (int $q.maxReceiveCount) | sha256sum }}
+        checksum/config: {{ printf "%d/%d" (int $q.maxReceiveCount) (int .Values.transcoding.queue.visibilityTimeoutSeconds) | sha256sum }}
     spec:
       {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) | nindent 6 }}
       containers:
         - name: elasticmq
           image: {{ $q.image | quote }}
           imagePullPolicy: IfNotPresent
+          # ElasticMQ listens on the pod's loopback, which the kubelet cannot reach: ask it through
+          # the TLS sidecar (port 8443: a port name only resolves in its own container).
           readinessProbe:
-            tcpSocket: { port: 9324 }
+            httpGet: { path: "/?Action=ListQueues", port: 8443, scheme: HTTPS }
             periodSeconds: 10
           {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
           resources:

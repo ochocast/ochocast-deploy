@@ -1,0 +1,35 @@
+# Internal HTTPS for the media add-on (media.yml). In production the backend refuses plain HTTP for
+# its queue and its transcription worker, so Caddy serves them with certificates of its own internal
+# CA ("tls internal"). These ports are not published on the machine: only containers on the Compose
+# network reach them, as https://caddy:<port>. media-init copies the CA's root certificate (never its
+# key) to the volume the backend and the workers trust.
+
+# The job queues (ElasticMQ, SQS API): the backend sends, the relays receive and delete.
+https://caddy:8443 {
+	tls internal
+	reverse_proxy queue:9324
+}
+
+# The Whisper transcription worker (TRANSCRIPTION_API_URL).
+https://caddy:8444 {
+	tls internal
+	reverse_proxy transcript:8080
+}
+
+# WORKER_START_URL and WORKER_STOP_URL. In production the backend asks to start the worker before a
+# batch and to stop it after (a VM on Scaleway, a Deployment scaled from 0 in the chart). Here the
+# worker is always on: both answer 200 to a request carrying WORKER_CONTROL_TOKEN, and change nothing.
+https://caddy:8445 {
+	tls internal
+	@control {
+		method POST
+		path /start /stop
+		header Authorization "Bearer {$WORKER_CONTROL_TOKEN}"
+	}
+	handle @control {
+		respond 200
+	}
+	handle {
+		respond 401
+	}
+}

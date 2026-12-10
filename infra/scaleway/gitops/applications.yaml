@@ -1,5 +1,6 @@
-# Argo CD Applications for two environments. Replace REPO_URL with your private ops repository
-# (a copy of this template), then:  kubectl apply -f applications.yaml
+# Argo CD Applications, two per environment: "-secrets" syncs environments/<env>/sealed (sealed
+# Secrets and the internal TLS Certificate), the other renders the chart. Replace REPO_URL with your
+# private ops repository (a copy of this template), then:  kubectl apply -f applications.yaml
 # Staging follows the branch "main": every merge is deployed there. Production follows the branch
 # "production" and changes only when you promote what staging ran (README, "Deploying a new
 # version"). Protect both branches (reviews required, no force push).
@@ -33,6 +34,9 @@ spec:
     targetRevision: production
     path: charts/ochocast
     helm:
+      # Fixes the objects' names (ochocast-production-*), which ignoreDifferences below and
+      # environments/production/sealed/internal-tls.yaml use.
+      releaseName: ochocast-production
       valueFiles:
         - ../../infra/scaleway/gitops/environments/production/values.yaml
   destination:
@@ -41,12 +45,14 @@ spec:
   syncPolicy:
     automated: { prune: true, selfHeal: true }
     syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
-  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
+  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled): Argo CD
+  # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-production-transcript
+      namespace: production
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -78,6 +84,9 @@ spec:
     targetRevision: main
     path: charts/ochocast
     helm:
+      # Fixes the objects' names (ochocast-staging-*), which ignoreDifferences below and
+      # environments/staging/sealed/internal-tls.yaml use.
+      releaseName: ochocast-staging
       valueFiles:
         - ../../infra/scaleway/gitops/environments/staging/values.yaml
   destination:
@@ -86,9 +95,11 @@ spec:
   syncPolicy:
     automated: { prune: true, selfHeal: true }
     syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
-  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled).
+  # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled): Argo CD
+  # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
   ignoreDifferences:
     - group: apps
-      kind: Deployment
+      kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-staging-transcript
+      namespace: staging

@@ -103,15 +103,24 @@ spec:
             - name: QUEUE_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "ochocast.queue.secretName" $ }}
+                  name: {{ include "ochocast.queue.relaySecretName" $ }}
                   key: accessKey
             - name: QUEUE_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "ochocast.queue.secretName" $ }}
+                  name: {{ include "ochocast.queue.relaySecretName" $ }}
                   key: secretKey
             - name: WORKER_URL
               value: http://127.0.0.1:8080/
+            - name: VISIBILITY_TIMEOUT_SECONDS
+              value: {{ $t.queue.visibilityTimeoutSeconds | int | quote }}
+            # Prometheus metrics: messages relayed, errors, depths of the queue and its dead-letter queue.
+            - name: METRICS_PORT
+              value: "9100"
+            {{- with include "ochocast.queue.deadLetterUrl" (dict "root" $ "queue" .queue) }}
+            - name: DEAD_LETTER_QUEUE_URL
+              value: {{ . | quote }}
+            {{- end }}
             {{- if include "ochocast.queue.bundled" $ }}
             - name: QUEUE_CA_FILE
               value: /etc/ochocast-internal-ca/ca.crt
@@ -119,6 +128,8 @@ spec:
             - name: QUEUE_CA_FILE
               value: /etc/ochocast-ca/ca.crt
             {{- end }}
+          ports:
+            - { name: relay-metrics, containerPort: 9100 }
           {{- include "ochocast.containerSecurity" (dict "root" $ "user" 65534 "readOnly" true) | nindent 10 }}
           resources:
             {{- toYaml $t.relay.resources | nindent 12 }}
@@ -147,6 +158,17 @@ spec:
         {{- end }}
         {{- include "ochocast.trustedCA.volume" $ | nindent 8 }}
       {{- include "ochocast.spread" (dict "root" $ "component" $component) | nindent 6 }}
-      {{- include "ochocast.scheduling" $ | nindent 6 }}
+      {{- with $w.nodeSelector | default $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.tolerations | default $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 {{- end }}
 {{- end }}

@@ -1,0 +1,66 @@
+{{- if .Values.admins }}
+{{- $name := printf "%s-admins" (include "ochocast.fullname" .) -}}
+# The application's administrators (admins): every 5 minutes, the listed e-mail addresses that have
+# signed in get user_entity.role = 'admin' (files/admins.sql). It never demotes anyone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admins
+data:
+  admins.sql: |
+    {{- .Files.Get "files/admins.sql" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admins
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 120
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            {{- include "ochocast.selectorLabels" (dict "root" . "component" "admins") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "ochocast.podSecurity" (dict "root" .) | nindent 10 }}
+          containers:
+            - name: admins
+              # Only for psql: it connects as the application's database user, like the backend.
+              image: {{ .Values.postgresql.bundled.image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "-c", 'psql -X -tA -v ON_ERROR_STOP=1 -v emails="$ADMIN_EMAILS" -f /sql/admins.sql']
+              env:
+                - { name: ADMIN_EMAILS, value: {{ join "," .Values.admins | quote }} }
+                - { name: PGHOST, value: {{ include "ochocast.pg.host" . | quote }} }
+                - { name: PGPORT, value: {{ include "ochocast.pg.port" . | quote }} }
+                - { name: PGDATABASE, value: {{ include "ochocast.pg.database" . | quote }} }
+                - { name: PGUSER, value: {{ include "ochocast.pg.username" . | quote }} }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: {{ include "ochocast.pg.secretName" . }}, key: {{ include "ochocast.pg.secretKey" . }} } }
+                - { name: HOME, value: /tmp }
+              {{- include "ochocast.containerSecurity" (dict "root" . "user" 70 "readOnly" true) | nindent 14 }}
+              resources:
+                requests: { cpu: 10m, memory: 16Mi }
+                limits: { cpu: 200m, memory: 64Mi }
+              volumeMounts:
+                - { name: sql, mountPath: /sql, readOnly: true }
+          volumes:
+            - name: sql
+              configMap:
+                name: {{ $name }}
+          {{- include "ochocast.scheduling" . | nindent 10 }}
+{{- end }}

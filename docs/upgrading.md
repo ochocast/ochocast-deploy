@@ -24,6 +24,36 @@ and serves before an old one stops. SFU workers being replaced drain: they finis
 Rolling back: `helm rollback` restores the previous manifests but not the database. If the new
 version migrated the schema, restore the backup taken in step 2 instead (operations, "Backups").
 
+## From chart 0.5 to 0.6
+
+0.6 makes every feature work from an empty database and on every path (chart, Compose, on-premises,
+the Scaleway reference). The default image tag stays `contract-1`.
+
+| Your release | Add to its values |
+|---|---|
+| `transcoding.queue.mode: external` | `transcoding.queue.external.maxReceiveCount` = your queues' redrive policy (5 if made by `infra/scaleway/queues`). The chart now sets the backend's job pacing (`transcoding.jobs`) and refuses values that would send a job twice |
+| `transcoding.enabled` with `ingress.tls.enabled: false` | refused now, even with an https `transcoding.backendUrl`: the backend's public URL must be https (known issues) |
+| live viewers behind strict firewalls | `sfu.turn` (URLs and a Secret), in both SFU modes |
+| first administrator | `admins: [e-mail, ...]`: promoted within 5 minutes of their first sign-in, never demoted |
+| `metrics.serviceMonitor` / `prometheusRule` with transcoding | nothing: the relays expose queue depths on port 9100 and three alerts watch them. External queues: give the dead-letter queue URLs to be alerted on failed jobs |
+
+Other changes you will see:
+
+- An empty database is now built by the application's own migrations, as production was, instead of
+  from the entities with every migration marked as applied. Installs made from an empty database
+  with an older chart miss what only migrations create: the content search tables, the
+  `transcription_runtime` table (nightly subtitles) and some indexes. `db-migrate` creates them at
+  the next rollout (`db-search-schema.js`, `db-repair.js`), and logs each one; nothing else changes.
+  Then rebuild the search index once (operations, "Transcoding and subtitles").
+- With `transcription.enabled`, the subtitle worker becomes a StatefulSet: the upgrade removes the
+  old Deployment and its model volume claim, and the model downloads once more at the next batch.
+  Under Argo CD, `ignoreDifferences` on the worker now names `kind: StatefulSet`
+  (`infra/scaleway/gitops/applications.yaml`).
+- The Scaleway reference (`infra/scaleway`): worker nodes become `DEV1-XL` with 100 GB volumes, and a
+  `queues/` module creates the Scaleway Queues. On a cluster already applied, the new worker type and
+  volume size **replace the worker nodes**: drain and replace them one at a time, or keep your
+  current values in `terraform.tfvars` and add a node pool for the media workers.
+
 ## From chart 0.4 to 0.5
 
 0.5 stops pinning an application commit. The default image tag is `contract-1`, the newest build of
@@ -36,14 +66,11 @@ not removed.
 | sets `image.tag` to a commit | nothing required: it keeps that build. To follow the application, remove it (or set `contract-1`); to pin, use a `sha-` tag |
 | Argo CD, production | pin `image.tag: sha-<commit>` checked on staging: an unpinned release takes a new build at its next pod restart |
 | `postgresql.mode: external` | nothing, if the database user can create extensions. Otherwise create `unaccent` (needed by search) as an administrator before upgrading |
-| turns on `transcoding.enabled` (new) | `ingress.tls.enabled` or an https `transcoding.backendUrl`. Under Argo CD: `transcoding.existingSecret` (keys `dispatchSecret`, `callbackSecret` of 32+ characters, `accessKey`, `secretKey`) and `internalTLS.existingSecret` |
+| turns on `transcoding.enabled` (new) | `ingress.tls.enabled` (an https `transcoding.backendUrl` alone is not enough: the backend's public URL must be https). Under Argo CD: `transcoding.existingSecret` (keys `dispatchSecret`, `callbackSecret` of 32+ characters, `accessKey`, `secretKey`) and `internalTLS.existingSecret` |
 | turns on `transcription.enabled` (new) | `transcoding.enabled` and an https `objectStorage.endpoint`. Under Argo CD: `transcription.existingSecret` (`apiKey`, `controlToken`, 32+ characters), and `ignoreDifferences` on the worker's replicas |
 
 Other changes you will see:
 
-- `db-migrate` creates the content search tables when the bootstrap skipped them (installs made
-  from an empty database with chart 0.4 have no search tables; the next rollout adds them). Then
-  rebuild the index once (operations, "Transcoding and subtitles").
 - With `transcoding.enabled`, new uploads are transcoded; videos uploaded before stay as they were.
   Merging recording segments works.
 - `image.pullPolicy` defaults to empty: `Always` for `contract-*` tags, `IfNotPresent` for the others.

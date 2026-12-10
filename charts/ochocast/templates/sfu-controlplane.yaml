@@ -101,6 +101,8 @@ spec:
             {{- end }}
             - name: STUN_SERVERS
               value: {{ $s.stunServers | quote }}
+            # Copied to each worker VM; these entries win over the same names in credentialsSecret.
+            {{- include "ochocast.sfuTurn.env" . | nindent 12 }}
             {{- if include "ochocast.recording.enabled" . }}
             # Copied to each worker VM it creates: the worker tells the backend when a live starts and stops.
             - name: BACKEND_URL

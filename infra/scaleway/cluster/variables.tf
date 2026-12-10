@@ -83,15 +83,21 @@ variable "controlplane_type" {
 }
 
 variable "worker_count" {
-  description = "Worker nodes: 2 or more, so replicated components survive a node loss."
+  description = "Worker nodes: 2 or more, so replicated components survive a node loss. They also run the transcoding, merge and subtitle workers of every environment (README, 'Sizing')."
   type        = number
   default     = 2
 }
 
 variable "worker_type" {
-  description = "Instance type of worker nodes."
+  description = "Instance type of worker nodes. DEV1-XL (4 vCPU, 12 GB) fits the media workers of staging and production (README, 'Sizing'); DEV1-M is enough without transcoding."
   type        = string
-  default     = "DEV1-M"
+  default     = "DEV1-XL"
+}
+
+variable "worker_node_labels" {
+  description = "Kubernetes labels of the worker nodes. The GitOps values pin the transcoding, merge and subtitle workers to ochocast.io/media=true, off the control plane nodes."
+  type        = map(string)
+  default     = { "ochocast.io/media" = "true" }
 }
 
 variable "root_disk_gb" {
@@ -101,9 +107,27 @@ variable "root_disk_gb" {
 }
 
 variable "ephemeral_disk_gb" {
-  description = "Extra block volume per node for the Talos EPHEMERAL partition (container images, pod data)."
+  description = "Extra block volume per control plane node for the Talos EPHEMERAL partition (container images, pod data, a backend's recording uploads up to 20 GiB)."
   type        = number
-  default     = 25
+  default     = 40
+}
+
+variable "worker_ephemeral_disk_gb" {
+  description = "Same for each worker node: also the scratch disks of the transcoding (12 GiB) and merge (40 GiB) workers."
+  type        = number
+  default     = 100
+}
+
+variable "dns_zone" {
+  description = "Scaleway DNS zone (e.g. example.org) for the records in dns_names. Empty = no record: create them at your DNS provider (README, step 10)."
+  type        = string
+  default     = ""
+}
+
+variable "dns_names" {
+  description = "Names in dns_zone pointed at every node (A records), e.g. [\"live\", \"sfu\", \"staging\", \"sfu-staging\"]: each environment's host and sfu.scaleway.host. \"\" is the zone apex."
+  type        = list(string)
+  default     = []
 }
 
 variable "talos_install_disk" {
