@@ -54,10 +54,11 @@ transcoding:
       region: fr-par
       transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode
       mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge
+      renderQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-render
       existingSecret: ochocast-queue             # keys: accessKey, secretKey (the backend: send only)
       relayExistingSecret: ochocast-queue-relay  # keys: accessKey, secretKey (the relays: receive only)
   # infra/scaleway/gitops also pins the workers to the worker nodes
-  # (worker.nodeSelector, merge.nodeSelector, transcription.worker.nodeSelector: ochocast.io/media).
+  # (worker.nodeSelector, merge.nodeSelector, render.nodeSelector, transcription.worker.nodeSelector: ochocast.io/media).
 
 transcription:
   enabled: true

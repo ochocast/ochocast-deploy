@@ -24,6 +24,18 @@ IfNotPresent
 {{- if and .Values.transcoding.enabled .Values.transcoding.merge.enabled }}true{{ end -}}
 {{- end -}}
 
+{{- define "ochocast.render.enabled" -}}
+{{- if and .Values.transcoding.enabled .Values.transcoding.render.enabled }}true{{ end -}}
+{{- end -}}
+
+{{/* The queues the release uses, by name: transcode, then merge and render when enabled. */}}
+{{- define "ochocast.queue.names" -}}
+{{- $names := list "transcode" -}}
+{{- if include "ochocast.merge.enabled" . }}{{ $names = append $names "merge" }}{{ end -}}
+{{- if include "ochocast.render.enabled" . }}{{ $names = append $names "render" }}{{ end -}}
+{{- join "," $names -}}
+{{- end -}}
+
 {{/* The bundled queue's HTTPS endpoint (ghostunnel in front of ElasticMQ). */}}
 {{- define "ochocast.queue.endpoint" -}}
 {{- if include "ochocast.queue.bundled" . -}}
@@ -43,6 +55,8 @@ IfNotPresent
 {{- printf "%s/000000000000/%s" (include "ochocast.queue.endpoint" .root) .queue -}}
 {{- else if eq .queue "merge" -}}
 {{- .root.Values.transcoding.queue.external.mergeQueueUrl -}}
+{{- else if eq .queue "render" -}}
+{{- .root.Values.transcoding.queue.external.renderQueueUrl -}}
 {{- else -}}
 {{- .root.Values.transcoding.queue.external.transcodeQueueUrl -}}
 {{- end -}}
@@ -56,6 +70,8 @@ IfNotPresent
 {{- printf "%s-dead" (include "ochocast.queue.url" .) -}}
 {{- else if eq .queue "merge" -}}
 {{- .root.Values.transcoding.queue.external.mergeDeadLetterQueueUrl -}}
+{{- else if eq .queue "render" -}}
+{{- .root.Values.transcoding.queue.external.renderDeadLetterQueueUrl -}}
 {{- else -}}
 {{- .root.Values.transcoding.queue.external.transcodeDeadLetterQueueUrl -}}
 {{- end -}}
@@ -158,6 +174,20 @@ IfNotPresent
   value: {{ .Values.transcoding.jobs.leaseSeconds | int | quote }}
 - name: RECORDING_MERGE_MAX_ATTEMPTS
   value: {{ .Values.transcoding.jobs.mergeMaxAttempts | default (include "ochocast.queue.maxReceiveCount" .) | int | quote }}
+{{- end }}
+{{- if include "ochocast.render.enabled" . }}
+# Montages: their own queue; same lease as the other jobs. A render or analysis nothing has run for
+# longer than the queue may still deliver it fails (a render is never sent twice).
+- name: VIDEO_EDIT_RENDER_QUEUE_URL
+  value: {{ include "ochocast.queue.url" (dict "root" . "queue" "render") | quote }}
+- name: VIDEO_EDIT_RENDER_LEASE_SECONDS
+  value: {{ .Values.transcoding.jobs.leaseSeconds | int | quote }}
+- name: VIDEO_EDIT_RENDER_MAX_ATTEMPTS
+  value: {{ .Values.transcoding.jobs.renderMaxAttempts | int | quote }}
+- name: VIDEO_EDIT_RENDER_STALE_SECONDS
+  value: {{ include "ochocast.jobs.redispatchAfter" . | quote }}
+- name: VIDEO_EDIT_ANALYSIS_ENABLED
+  value: {{ .Values.transcoding.render.silenceAnalysis | quote }}
 {{- end }}
 {{- else }}
 - name: TRANSCODING_QUEUE_PROVIDER

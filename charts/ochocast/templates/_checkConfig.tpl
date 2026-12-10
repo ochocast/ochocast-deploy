@@ -122,6 +122,9 @@
 {{- if not (hasPrefix "https://" $e.endpoint) -}}
 {{- fail "transcoding.queue.external.endpoint must be https: the application refuses a queue over plain HTTP" -}}
 {{- end -}}
+{{- if and $v.transcoding.render.enabled (not $e.renderQueueUrl) -}}
+{{- fail "transcoding.render.enabled with an external queue needs transcoding.queue.external.renderQueueUrl (or set transcoding.render.enabled=false)" -}}
+{{- end -}}
 {{- if and $v.transcoding.merge.enabled (not $e.mergeQueueUrl) -}}
 {{- fail "transcoding.merge.enabled with an external queue needs transcoding.queue.external.mergeQueueUrl (or set transcoding.merge.enabled=false)" -}}
 {{- end -}}
@@ -137,6 +140,9 @@
 {{- end -}}
 {{- if le (int (include "ochocast.jobs.redispatchAfter" .)) (mul $receives $visibility) -}}
 {{- fail (printf "transcoding.jobs.redispatchAfterSeconds must be above maxReceiveCount x visibilityTimeoutSeconds (%d s): the queue may still deliver the job, and sending it again duplicates it" (mul $receives $visibility)) -}}
+{{- end -}}
+{{- if and $v.transcoding.render.enabled (gt (int $j.renderMaxAttempts) $receives) -}}
+{{- fail (printf "transcoding.jobs.renderMaxAttempts must be at most the queue's maxReceiveCount (%d): renders are never sent again, their message reaches the dead-letter queue first" $receives) -}}
 {{- end -}}
 {{- if and $v.transcoding.merge.enabled (gt (int $j.mergeMaxAttempts) $receives) -}}
 {{- fail (printf "transcoding.jobs.mergeMaxAttempts must be at most the queue's maxReceiveCount (%d): merges are never sent again, their message reaches the dead-letter queue first" $receives) -}}

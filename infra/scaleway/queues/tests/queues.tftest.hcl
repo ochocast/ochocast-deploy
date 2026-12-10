@@ -15,16 +15,16 @@ variables {
 run "example_is_accepted" {
   command = plan
   assert {
-    condition     = length(scaleway_mnq_sqs_queue.jobs) == 4 && length(scaleway_mnq_sqs_queue.dead_letter) == 4
-    error_message = "two environments need a transcode and a merge queue each, each with a dead-letter queue"
+    condition     = length(scaleway_mnq_sqs_queue.jobs) == 6 && length(scaleway_mnq_sqs_queue.dead_letter) == 6
+    error_message = "two environments need a transcode, a merge and a render queue each, each with a dead-letter queue"
   }
   assert {
     condition     = length(scaleway_mnq_sqs.main) == 1 && length(data.scaleway_mnq_sqs.existing) == 0
     error_message = "Queues must be activated by the module on an empty project"
   }
   assert {
-    condition     = scaleway_mnq_sqs_queue.jobs["production-transcode"].name == "ochocast-production-transcode" && scaleway_mnq_sqs_queue.jobs["staging-merge"].name == "ochocast-staging-merge"
-    error_message = "queue names must match the examples (ochocast-<environment>-<transcode|merge>)"
+    condition     = scaleway_mnq_sqs_queue.jobs["production-transcode"].name == "ochocast-production-transcode" && scaleway_mnq_sqs_queue.jobs["staging-merge"].name == "ochocast-staging-merge" && scaleway_mnq_sqs_queue.jobs["staging-render"].name == "ochocast-staging-render"
+    error_message = "queue names must match the examples (ochocast-<environment>-<transcode|merge|render>)"
   }
   assert {
     condition     = alltrue([for q in scaleway_mnq_sqs_queue.jobs : q.visibility_timeout_seconds >= 3900 && one(q.dead_letter_queue).max_receive_count == 5])

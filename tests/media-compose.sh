@@ -35,7 +35,7 @@ curl_() {
 }
 # Runs JavaScript in the backend container: its trust store (NODE_EXTRA_CA_CERTS) and network.
 in_backend() { dc exec -T backend node -e "$1" 2>&1; }
-media_services="queue ffmpeg-transcode transcode-relay ffmpeg-merge merge-relay transcript"
+media_services="queue ffmpeg-transcode transcode-relay ffmpeg-merge merge-relay ffmpeg-render render-relay transcript"
 
 echo "[start]"
 dc up -d --build >"$tmp/up.log" 2>&1 && ok "docker compose up with the media add-on" || { bad "compose up"; tail -25 "$tmp/up.log"; exit 1; }
@@ -60,8 +60,8 @@ done
   && ok "the root certificate is exported to the trusted volume" || bad "exported root differs from Caddy's"
 ! dc exec -T backend sh -c 'ls /etc/ochocast-ca' 2>/dev/null | grep -q key && ok "no private key in the trusted volume" || bad "a key is in the trusted volume"
 in_backend "fetch('https://caddy:8443/', {method: 'POST', body: new URLSearchParams({Action: 'ListQueues', Version: '2012-11-05'})})
-  .then(r => r.text()).then(t => console.log(t))" | contains '/000000000000/merge' \
-  && ok "backend reaches the queue over HTTPS (both queues listed)" || bad "queue over HTTPS from the backend: $(in_backend "fetch('https://caddy:8443/').catch(e => console.log(e.cause || e))")"
+  .then(r => r.text()).then(t => console.log(t))" | grep -o '/000000000000/\(transcode\|merge\|render\)<' | sort -u | wc -l | grep -qx ' *3' \
+  && ok "backend reaches the queue over HTTPS (transcode, merge and render queues listed)" || bad "queue over HTTPS from the backend: $(in_backend "fetch('https://caddy:8443/').catch(e => console.log(e.cause || e))")"
 [ "$(in_backend "fetch('https://caddy:8445/start', {method: 'POST'}).then(r => console.log(r.status))")" = 401 ] \
   && [ "$(in_backend "fetch('https://caddy:8445/start', {method: 'POST', headers: {Authorization: 'Bearer ' + process.env.WORKER_CONTROL_TOKEN}}).then(r => console.log(r.status))")" = 200 ] \
   && ok "worker start/stop answers with the control token only" || bad "worker control endpoint"

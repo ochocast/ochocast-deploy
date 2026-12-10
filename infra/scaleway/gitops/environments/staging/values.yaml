@@ -78,12 +78,14 @@ transcoding:
       region: fr-par
       transcodeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-transcode
       mergeQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-merge
+      renderQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-render
       existingSecret: ochocast-queue           # keys: accessKey, secretKey (queues output backend_keys: send only)
       relayExistingSecret: ochocast-queue-relay  # keys: accessKey, secretKey (queues output relay_keys: receive only)
       maxReceiveCount: 5                   # the queues module's redrive policy
       # Watched by the relays' metrics: alert OchocastJobsDeadLettered (queues output dead_letter_queue_urls.staging).
       transcodeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-transcode-dead
       mergeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-merge-dead
+      renderDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-render-dead
   worker:
     nodeSelector: { ochocast.io/media: "true" }
     resources:
@@ -97,6 +99,11 @@ transcoding:
     resources:
       requests: { cpu: 500m, memory: 1Gi }
       limits: { cpu: 4000m, memory: 4Gi }
+  render:
+    nodeSelector: { ochocast.io/media: "true" }
+    # Montages of uploads up to 1 GiB (UPLOAD_MAX_BYTES).
+    maxSourceBytes: "1073741824"
+    workDirSizeLimit: 10Gi
 
 # French subtitles every night at 04:00, after production's 02:00 batch, and the search in their text.
 transcription:

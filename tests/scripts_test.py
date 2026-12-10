@@ -357,6 +357,23 @@ class ContractCheck(unittest.TestCase):
         go = 'port := os.Getenv("SERVER_PORT")\nmax := envInt("MAX_WORKERS", 4)\nid := mustGetenv("SFU_ID")'
         self.assertEqual(self.names(go, ".go"), {"SERVER_PORT", "MAX_WORKERS", "SFU_ID"})
 
+    def test_finds_settings_read_through_helpers_defined_in_the_file(self):
+        ts = """
+            const seconds = (name: string, fallback: number) =>
+              Number(process.env[name] || fallback);
+            function flag(key: string) { return process.env[key] === 'true'; }
+            const label = (text: string) => text.toUpperCase();
+            const lease = seconds(
+              'MULTI_LINE_SECONDS',
+              3600,
+            );
+            const on = flag('LOCAL_FLAG');
+            const l = label('NOT_A_SETTING');
+        """
+        self.assertEqual(self.names(ts), {"MULTI_LINE_SECONDS", "LOCAL_FLAG"})
+        go = 'func durationEnv(name string, d time.Duration) time.Duration {\n v := os.Getenv(name)\n return d }\nt := durationEnv("GO_DURATION", time.Second)'
+        self.assertEqual(self.names(go, ".go"), {"GO_DURATION"})
+
     def test_ignores_other_calls_with_upper_case_strings(self):
         ts = """
             this.logger.warn('UPLOAD_FAILED');

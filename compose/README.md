@@ -62,15 +62,16 @@ to the site's public URL, give the chart `sfu.webhookSecret.existingSecret` (thi
 A worker stopped by `docker compose stop` or an upgrade first waits for its lives to end (up to two
 hours, `DRAIN_TIMEOUT`); `docker compose kill sfu` stops it at once.
 
-## Transcoding, merges and subtitles
+## Transcoding, merges, montages and subtitles
 
 ```bash
 docker compose -f docker-compose.yml -f media.yml up -d --build                # add -f sfu.yml for lives
 ```
 
 Adds what the chart runs with `transcoding.enabled` and `transcription.enabled`: a job queue
-(ElasticMQ, in memory), two FFmpeg workers (uploads become HLS renditions; the segments of a
-recorded live are merged into one video), each fed by a relay, and the Whisper worker that writes
+(ElasticMQ, in memory), three FFmpeg workers (uploads become HLS renditions; the segments of a
+recorded live are merged into one video; video montages are rendered, and their silences analysed),
+each fed by a relay, and the Whisper worker that writes
 French subtitles every night (`TRANSCRIPTION_CRON`, 02:00 by default). Always pass the same files to
 later `docker compose` commands. Needs more of the machine: 4 vCPU and 8 GB of memory, and disk for
 the renditions. `WHISPER_MODEL` in `.env` picks the model (`small` by default, downloaded on first

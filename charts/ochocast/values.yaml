@@ -411,15 +411,18 @@ transcoding:
       transcodeQueueUrl: ""
       # -- Needed for transcoding.merge.enabled.
       mergeQueueUrl: ""
+      # -- Needed for transcoding.render.enabled.
+      renderQueueUrl: ""
       # -- Secret with "accessKey" and "secretKey", read by the backend: allowed to send to both queues
       # (and to receive from and delete from them when relayExistingSecret is empty).
       existingSecret: ""
       # -- The maxReceiveCount of your queues' redrive policy: the chart checks the job settings against it.
       maxReceiveCount: 5
-      # -- URLs of the two dead-letter queues, for the relays' metrics and the alert on failed jobs
+      # -- URLs of the dead-letter queues, for the relays' metrics and the alert on failed jobs
       # (the key needs GetQueueAttributes on them). Empty: not watched.
       transcodeDeadLetterQueueUrl: ""
       mergeDeadLetterQueueUrl: ""
+      renderDeadLetterQueueUrl: ""
       # -- Optional Secret with "accessKey" and "secretKey" for the relays next to the workers: allowed to
       # receive from and delete from both queues. Empty = the relays use existingSecret. Lets the backend's
       # key only send (infra/scaleway/queues makes both).
@@ -436,6 +439,11 @@ transcoding:
     # maxReceiveCount (a merge is never sent again: its message would reach the dead-letter queue
     # first). 0 = maxReceiveCount.
     mergeMaxAttempts: 0
+    # -- VIDEO_EDIT_RENDER_MAX_ATTEMPTS: claims of one montage render before it fails. At most the
+    # queue's maxReceiveCount, like merges. Renders and silence analyses also fail when nothing ran
+    # them for redispatchAfterSeconds (VIDEO_EDIT_RENDER_STALE_SECONDS), past what the queue may still
+    # deliver.
+    renderMaxAttempts: 3
     # -- TRANSCODING_REDISPATCH_AFTER_SECONDS: a job still unclaimed this long after it was sent is sent
     # again. Above maxReceiveCount x visibilityTimeoutSeconds, the longest the queue keeps trying a
     # message, or jobs merely late are duplicated. 0 = (maxReceiveCount + 1) x visibilityTimeoutSeconds
@@ -474,6 +482,27 @@ transcoding:
     workDirSizeLimit: 40Gi
     # -- Total size of the segments of one merge, in bytes (TRANSCODING_MAX_SOURCE_BYTES).
     maxSourceBytes: "16000000000"
+    extraEnv: []
+    resources:
+      requests: { cpu: 1000m, memory: 1Gi }
+      limits: { cpu: 4000m, memory: 4Gi }
+    # -- Empty = the chart's nodeSelector and tolerations.
+    nodeSelector: {}
+    tolerations: []
+
+  # -- Video montages (cuts, texts) rendered by a third worker in render mode, behind its own queue,
+  # so a long render never delays uploads or merges. It also runs the silence analysis that proposes
+  # cuts. Without it, saving a montage answers 503.
+  render:
+    enabled: true
+    replicas: 1
+    # -- The original, its cut passages, the joined video and its three HLS renditions: at least three
+    # times the largest original (maxSourceBytes).
+    workDirSizeLimit: 20Gi
+    # -- Largest original a montage is rendered from, in bytes (TRANSCODING_MAX_SOURCE_BYTES).
+    maxSourceBytes: "5368709120"
+    # -- VIDEO_EDIT_ANALYSIS_ENABLED: the silence analysis that proposes where to cut.
+    silenceAnalysis: true
     extraEnv: []
     resources:
       requests: { cpu: 1000m, memory: 1Gi }

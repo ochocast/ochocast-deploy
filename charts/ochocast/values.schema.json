@@ -238,10 +238,12 @@
                 "region": { "type": "string" },
                 "transcodeQueueUrl": { "type": "string" },
                 "mergeQueueUrl": { "type": "string" },
+                "renderQueueUrl": { "type": "string" },
                 "existingSecret": { "type": "string" },
                 "maxReceiveCount": { "type": "integer", "minimum": 1 },
                 "transcodeDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
                 "mergeDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
+                "renderDeadLetterQueueUrl": { "$ref": "#/definitions/url" },
                 "relayExistingSecret": { "type": "string" }
               }
             }
@@ -253,6 +255,7 @@
             "leaseSeconds": { "type": "integer", "minimum": 60 },
             "maxAttempts": { "type": "integer", "minimum": 1 },
             "mergeMaxAttempts": { "type": "integer", "minimum": 0 },
+            "renderMaxAttempts": { "type": "integer", "minimum": 1 },
             "redispatchAfterSeconds": { "type": "integer", "minimum": 0 }
           }
         },
@@ -270,6 +273,16 @@
             "enabled": { "type": "boolean" },
             "replicas": { "type": "integer", "minimum": 0 },
             "maxSourceBytes": { "type": "string", "pattern": "^[0-9]+$" },
+            "extraEnv": { "type": "array" }
+          }
+        },
+        "render": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "replicas": { "type": "integer", "minimum": 0 },
+            "maxSourceBytes": { "type": "string", "pattern": "^[0-9]+$" },
+            "silenceAnalysis": { "type": "boolean" },
             "extraEnv": { "type": "array" }
           }
         }

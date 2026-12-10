@@ -14,6 +14,9 @@ data:
 {{- if include "ochocast.merge.enabled" . }}
 {{- $workers = append $workers (dict "mode" "merge" "w" $t.merge "queue" "merge") -}}
 {{- end }}
+{{- if include "ochocast.render.enabled" . }}
+{{- $workers = append $workers (dict "mode" "render" "w" $t.render "queue" "render") -}}
+{{- end }}
 {{- range $workers }}
 {{- $w := .w }}
 {{- $component := printf "ffmpeg-%s" .mode }}
@@ -71,7 +74,7 @@ spec:
               value: {{ $t.worker.maxDurationSeconds | quote }}
             {{- else }}
             - name: TRANSCODING_MAX_SOURCE_BYTES
-              value: {{ $t.merge.maxSourceBytes | quote }}
+              value: {{ $w.maxSourceBytes | quote }}
             {{- end }}
             {{- include "ochocast.trustedCA.env" $ | nindent 12 }}
             {{- with $w.extraEnv }}

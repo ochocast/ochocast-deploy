@@ -54,12 +54,12 @@ sfu:
     host: sfu.live.example.com
     autoscaling: { minReplicas: 2, maxReplicas: 6 }
 
-transcoding:                     # renditions, thumbnails, merged recordings
+transcoding:                     # renditions, thumbnails, merged recordings, montages
   enabled: true
   existingSecret: ochocast-transcoding  # dispatchSecret, callbackSecret, accessKey, secretKey
   queue:
     mode: external               # durable jobs: Scaleway Queues or AWS SQS (bundled: in memory)
-    external: { endpoint: https://..., region: ..., transcodeQueueUrl: ..., mergeQueueUrl: ..., existingSecret: ochocast-queue }
+    external: { endpoint: https://..., region: ..., transcodeQueueUrl: ..., mergeQueueUrl: ..., renderQueueUrl: ..., existingSecret: ochocast-queue }
 
 transcription:                   # nightly subtitles, worker stopped between batches
   enabled: true
