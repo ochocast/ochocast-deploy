@@ -1,0 +1,105 @@
+{{- if .Values.sfu.turn.bundled.enabled -}}
+{{- $b := .Values.sfu.turn.bundled -}}
+{{- $name := printf "%s-turn" (include "ochocast.fullname" .) -}}
+{{- if not .Values.sfu.turn.existingSecret }}
+{{ include "ochocast.generatedSecret" (dict "root" . "name" (include "ochocast.sfuTurn.secretName" .) "component" "turn" "keys" (list .Values.sfu.turn.usernameKey .Values.sfu.turn.passwordKey)) }}
+---
+{{- end }}
+# TURN relay for the SFU workers (sfu.turn.bundled): coturn on the node's network, so the relay
+# addresses it gives are the node's own. Only the workers hold its user and password.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: turn
+spec:
+  replicas: 1
+  # Two pods on one node would fight for the same ports.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "turn") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "turn") | nindent 8 }}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- include "ochocast.podSecurity" (dict "root" .) | nindent 6 }}
+      {{- with $b.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $b.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: coturn
+          image: {{ $b.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - -n
+            - --listening-port={{ $b.port }}
+            - --min-port={{ $b.relayPortMin }}
+            - --max-port={{ $b.relayPortMax }}
+            - --realm={{ $b.host }}
+            - --server-name={{ $b.host }}
+            {{- with $b.publicIP }}
+            - --external-ip={{ . }}
+            {{- end }}
+            - --fingerprint
+            - --lt-cred-mech
+            - --user=$(TURN_USERNAME):$(TURN_PASSWORD)
+            - --stale-nonce=600
+            # Relays only to public addresses: the relay must not become a way into the node's
+            # network or the cluster. allowedPeerIPs opens private ranges you need (a LAN).
+            - --no-multicast-peers
+            {{- range list "0.0.0.0-0.255.255.255" "10.0.0.0-10.255.255.255" "100.64.0.0-100.127.255.255" "127.0.0.0-127.255.255.255" "169.254.0.0-169.254.255.255" "172.16.0.0-172.31.255.255" "192.0.0.0-192.0.0.255" "192.168.0.0-192.168.255.255" "198.18.0.0-198.19.255.255" "::1" "fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" "fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }}
+            - --denied-peer-ip={{ . }}
+            {{- end }}
+            {{- range $b.allowedPeerIPs }}
+            - --allowed-peer-ip={{ . }}
+            {{- end }}
+            - --no-cli
+            # No TLS listener (coturn 4.19 starts DTLS only with --dtls).
+            - --no-tls
+            - --pidfile=/var/tmp/turnserver.pid
+            - --userdb=/var/tmp/turndb
+            - --log-file=stdout
+            - --simple-log
+          env:
+            - name: TURN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.sfuTurn.secretName" . }}
+                  key: {{ .Values.sfu.turn.usernameKey }}
+            - name: TURN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.sfuTurn.secretName" . }}
+                  key: {{ .Values.sfu.turn.passwordKey }}
+          ports:
+            - { name: turn-udp, containerPort: {{ $b.port }}, protocol: UDP }
+            - { name: turn-tcp, containerPort: {{ $b.port }}, protocol: TCP }
+          readinessProbe:
+            tcpSocket: { port: {{ $b.port }} }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: {{ $b.port }} }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # The image's turnserver carries the NET_BIND_SERVICE file capability: the kernel refuses to
+          # run it when that capability is outside the container's set. Ports here are above 1024.
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true "add" (list "NET_BIND_SERVICE")) | nindent 10 }}
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /var/tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+{{- end }}

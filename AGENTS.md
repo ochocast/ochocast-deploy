@@ -82,7 +82,8 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
 2. **Site name**: the hostname users open, and who controls its DNS. For SFU live streaming, a
    second name (`sfu.<host>`). On one machine without DNS, `<ip>.nip.io` works.
 3. **HTTPS**: Let's Encrypt (needs the names public and port 80 or DNS-01), their own CA, or a
-   certificate they give.
+   certificate they give; or a load balancer, CDN or tunnel in front of the ingress that ends TLS
+   itself (`ingress.tls.enabled: false`, `ingress.tls.terminatedUpstream: true`).
 4. **Database**: bundled PostgreSQL [small sites], or a managed/existing PostgreSQL 15 (host, port,
    database, user; the user must be able to create the `uuid-ossp` and `unaccent` extensions).
 5. **Storage**: an S3-compatible service (endpoint, region, access key in a Secret, 4 or 5 bucket
@@ -91,7 +92,8 @@ Ask these at once, with the defaults in brackets, and write the answers down (a 
    The e-mail addresses of the application's administrators (`admins`, Compose `ADMIN_EMAILS`).
 7. **Live streaming**: none; worker pods in the cluster [`sfu.mode=kubernetes`, nodes with public
    IPs and an open UDP range]; worker VMs on Scaleway [`sfu.mode=scaleway`]; their own SFU.
-   Recording lives [yes with live streaming]. A TURN relay if viewers sit behind strict firewalls.
+   Recording lives [yes with live streaming]. A TURN relay if viewers sit behind strict firewalls
+   [`sfu.turn.bundled` with worker pods: a public name for its node, UDP/TCP 3478 and a UDP relay range open].
 8. **Transcoding and subtitles** [yes on `infra/onprem` and Scaleway, whose values turn them on; the
    chart alone has both off; Compose has neither]: on the chart set `transcoding.enabled: true` and
    `transcription.enabled: true` (both need `ingress.tls.enabled: true`). Then the bundled queue

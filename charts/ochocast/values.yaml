@@ -252,12 +252,34 @@ sfu:
   # scaleway (the control plane copies them to each worker VM; set here, they replace those of
   # sfu.scaleway.credentialsSecret). Empty urls: STUN only.
   turn:
-    # -- TURN URLs, e.g. ["turn:turn.example.org:3478?transport=udp", "turns:turn.example.org:5349?transport=tcp"]
+    # -- TURN URLs, e.g. ["turn:turn.example.org:3478?transport=udp", "turns:turn.example.org:5349?transport=tcp"].
+    # Empty with bundled.enabled: turn:<bundled.host>:<bundled.port> over UDP and TCP.
     urls: []
-    # -- Secret with the TURN user under usernameKey and its password under passwordKey. REQUIRED with urls.
+    # -- Secret with the TURN user under usernameKey and its password under passwordKey. REQUIRED with urls;
+    # with bundled.enabled, generated ("<release>-turn") when empty.
     existingSecret: ""
     usernameKey: username
     passwordKey: password
+    # -- A TURN relay in the cluster (sfu.mode=kubernetes): coturn on the node's network, like the
+    # workers. Open port (UDP and TCP) and relayPortMin to relayPortMax (UDP) on that node to
+    # streamers and viewers. Relays only to public addresses unless allowedPeerIPs says otherwise.
+    bundled:
+      enabled: false
+      # -- Public name or address of the node coturn runs on (pin it with nodeSelector). REQUIRED.
+      host: ""
+      # -- That node's public address when it sits behind 1:1 NAT (cloud VMs): coturn's external-ip.
+      publicIP: ""
+      port: 3478
+      relayPortMin: 49160
+      relayPortMax: 49260
+      # -- Private ranges coturn may relay to, e.g. ["192.168.1.0-192.168.1.255"] for viewers on a LAN.
+      allowedPeerIPs: []
+      image: coturn/coturn:4.19.2-alpine@sha256:974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01
+      nodeSelector: {}
+      tolerations: []
+      resources:
+        requests: { cpu: 50m, memory: 64Mi }
+        limits: { cpu: "1", memory: 256Mi }
   external:
     # -- Control plane URL, e.g. https://sfu.example.org
     url: ""
@@ -545,6 +567,11 @@ ingress:
     sfuSecretName: ""
     # -- cert-manager ClusterIssuer to request the certificate from. Empty = you provide the Secret.
     clusterIssuer: ""
+    # -- With enabled: false, browsers still use HTTPS: a load balancer, CDN or tunnel in front of the
+    # ingress ends TLS (AWS ALB, Google Cloud load balancer, Cloudflare...) and sends plain HTTP to it.
+    # Public URLs are https, the Ingresses have no tls section. Only for traffic that reaches the
+    # ingress through that proxy: the ingress port must not be open to the Internet.
+    terminatedUpstream: false
 
 networkPolicy:
   # -- Default-deny policies around the release. Only useful if your CNI enforces NetworkPolicy

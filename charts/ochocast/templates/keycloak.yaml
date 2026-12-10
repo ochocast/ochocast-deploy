@@ -112,7 +112,7 @@ spec:
                 secretKeyRef: { name: {{ include "ochocast.keycloak.secretName" . }}, key: adminPassword }
             # Substituted into the realm file on the first import.
             - { name: OCHOCAST_PUBLIC_URL, value: {{ include "ochocast.publicUrl" . | quote }} }
-            - { name: KEYCLOAK_SSL_REQUIRED, value: {{ ternary "external" "none" .Values.ingress.tls.enabled | quote }} }
+            - { name: KEYCLOAK_SSL_REQUIRED, value: {{ ternary "external" "none" (not (empty (include "ochocast.publicTLS" .))) | quote }} }
             - name: KC_BACKEND_CLIENT_SECRET
               valueFrom:
                 secretKeyRef: { name: {{ include "ochocast.oidc.secretName" . }}, key: clientSecret }

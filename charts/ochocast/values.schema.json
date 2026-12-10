@@ -161,7 +161,23 @@
             "urls": { "type": "array", "items": { "type": "string", "pattern": "^turns?:[^,\\s]+$" } },
             "existingSecret": { "type": "string" },
             "usernameKey": { "type": "string", "minLength": 1 },
-            "passwordKey": { "type": "string", "minLength": 1 }
+            "passwordKey": { "type": "string", "minLength": 1 },
+            "bundled": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "host": { "type": "string" },
+                "publicIP": { "type": "string" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "relayPortMin": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+                "relayPortMax": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+                "allowedPeerIPs": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+(-[0-9a-fA-F:.]+)?$" } },
+                "image": { "type": "string" },
+                "nodeSelector": { "type": "object" },
+                "tolerations": { "type": "array" },
+                "resources": { "type": "object" }
+              }
+            }
           }
         },
         "external": {
@@ -298,7 +314,8 @@
             "enabled": { "type": "boolean" },
             "secretName": { "type": "string" },
             "sfuSecretName": { "type": "string" },
-            "clusterIssuer": { "type": "string" }
+            "clusterIssuer": { "type": "string" },
+            "terminatedUpstream": { "type": "boolean" }
           }
         }
       }

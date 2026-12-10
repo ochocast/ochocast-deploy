@@ -262,6 +262,29 @@ for args in "-f examples/values-minimal.yaml" "-f examples/values-external.yaml"
   res=$(helm template t . $args | python3 -c "$shape" 2>&1)
   [ -z "$res" ] && ok "well-formed ports and env: $args" || bad "malformed manifest ($args): $(head -3 <<<"$res")"
 done
+echo "[TLS ended before the ingress]"
+out=$(helm template t . -f examples/values-scaleway.yaml --set ingress.tls.enabled=false --set ingress.tls.terminatedUpstream=true 2>&1) \
+  && ok "every feature renders with TLS ended by a load balancer (transcoding, Scaleway recording)" || bad "terminatedUpstream refused: $(tail -1 <<<"$out")"
+[ "$(awk 'BEGIN{RS="\n---\n"} /kind: Ingress\n/' <<<"$out" | grep -c '^  tls:')" = 0 ] \
+  && ok "terminatedUpstream: the Ingresses have no tls section" || bad "terminatedUpstream: an Ingress asks for a certificate"
+grep -A1 'name: PUBLIC_API_URL' <<<"$out" | grep -q 'value: "https://' \
+  && grep -q 'name: KC_HOSTNAME, value: "https://' <<<"$out" \
+  && grep -q 'name: KEYCLOAK_SSL_REQUIRED, value: "external"' <<<"$out" \
+  && ok "terminatedUpstream: public URLs are https and Keycloak still requires HTTPS" || bad "terminatedUpstream public URLs"
+echo "[bundled TURN relay]"
+out=$(helm template t . -f examples/values-onprem.yaml --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=turn.example.org)
+turn=$(workload "$out" Deployment t-ochocast-turn)
+grep -q 'hostNetwork: true' <<<"$turn" && grep -q 'readOnlyRootFilesystem: true' <<<"$turn" \
+  && grep -q 'add: \["NET_BIND_SERVICE"\]' <<<"$turn" \
+  && grep -q -- '--denied-peer-ip=10.0.0.0-10.255.255.255' <<<"$turn" && grep -q -- '--denied-peer-ip=169.254.0.0-169.254.255.255' <<<"$turn" \
+  && ok "coturn on the node's network, hardened, refusing private and link-local peers" || bad "bundled coturn"
+[ -n "$(workload "$out" Secret t-ochocast-turn)" ] && ok "TURN user and password generated" || bad "no generated TURN Secret"
+[ "$(grep -A1 'name: TURN_SERVER' <<<"$out" | grep -c 'value: "turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp"')" = 1 ] \
+  && grep -A1 'name: TURN_SERVER' <<<"$(workload "$out" StatefulSet t-ochocast-sfu-worker)" | grep -q 'turn:turn.example.org' \
+  && ok "the SFU workers get the bundled relay's URLs" || bad "TURN_SERVER of the bundled relay"
+out=$(helm template t . -f examples/values-onprem.yaml --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=t.example.org --set sfu.turn.existingSecret=mine)
+[ -z "$(workload "$out" Secret t-ochocast-turn)" ] && grep -A3 'name: TURN_PASSWORD' <<<"$out" | grep -q 'name: mine' \
+  && ok "bundled TURN with your own Secret: none generated" || bad "bundled TURN existingSecret"
 echo "[administrators]"
 helm template t . -f examples/values-minimal.yaml | contains 'name: t-ochocast-admins$' && bad "admins job without admins" || ok "no admins job unless admins are listed"
 for f in values-minimal values-external; do
@@ -419,6 +442,9 @@ refuse "goes past port 65535"          --set sfu.mode=kubernetes --set sfu.kuber
 refuse "minReplicas is above"          --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.example.org --set sfu.kubernetes.autoscaling.minReplicas=5
 refuse "does not match pattern"        --set ingress.publicPort=https
 refuse "does not match pattern"        --set 'admins={alice}'
+refuse "sfu.turn.bundled needs sfu.mode=kubernetes" -f examples/values-scaleway.yaml --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=t.example.org
+refuse "sfu.turn.bundled.host is required" -f examples/values-onprem.yaml --set sfu.turn.bundled.enabled=true
+refuse "relayPortMin must be below relayPortMax" -f examples/values-onprem.yaml --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=t.example.org --set sfu.turn.bundled.relayPortMin=50000 --set sfu.turn.bundled.relayPortMax=49000
 refuse "sfu.turn needs sfu.mode kubernetes or scaleway" --set 'sfu.turn.urls={turn:t.example.org:3478}' --set sfu.turn.existingSecret=turn
 refuse "sfu.turn.urls needs sfu.turn.existingSecret" -f examples/values-onprem.yaml --set 'sfu.turn.urls={turn:t.example.org:3478}'
 refuse "does not match pattern"        -f examples/values-onprem.yaml --set 'sfu.turn.urls={t.example.org:3478}' --set sfu.turn.existingSecret=turn

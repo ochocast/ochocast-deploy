@@ -138,10 +138,16 @@ jobs:
           docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
       - run: LOCAL_IMAGES=1 tests/k3d.sh
 
-  # Transcoding, merging and subtitles over HTTPS (test CA), from an empty cluster and database.
+  # Transcoding, merging and subtitles over HTTPS (test CA), from an empty cluster and database, with
+  # TLS ended by the ingress, then by a proxy in front of it (a cloud load balancer's setup).
   media-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tls_at: [ingress, edge]
+    name: media-e2e (TLS at ${{ matrix.tls_at }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -172,7 +178,7 @@ jobs:
           failed=0
           for p in $(jobs -p); do wait "$p" || failed=1; done
           exit $failed
-      - run: LOCAL_IMAGES=1 tests/media.sh
+      - run: TLS_AT=${{ matrix.tls_at }} LOCAL_IMAGES=1 tests/media.sh
 
   secrets:
     runs-on: ubuntu-latest

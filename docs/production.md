@@ -69,7 +69,7 @@ internalTLS: { existingSecret: ochocast-internal-tls }  # with Argo CD (operatio
 
 ingress:
   className: ...
-  tls: { clusterIssuer: letsencrypt }
+  tls: { clusterIssuer: letsencrypt }   # or, TLS ended by a load balancer in front: { enabled: false, terminatedUpstream: true }
 
 networkPolicy: { enabled: true } # with a CNI that enforces them, and an ingress controller behind a Service
 
@@ -93,7 +93,7 @@ secret manager or sealed in Git (Sealed Secrets, SOPS, External Secrets), never 
 | Data | Backups leave the cluster's failure domain | managed database backups, or the dump bucket on another provider or region |
 | Network | Only 443 (and the SFU's UDP range) reach the cluster | firewall or security groups; Kubernetes API restricted to admin addresses |
 | Network | Network policies enforced | an enforcing CNI (Cilium, Calico); `networkPolicy.enabled: true`; check a pod outside the release cannot reach the backend |
-| Live | Streamers behind company firewalls can publish | a TURN relay (coturn, `infra/scaleway/sfu-support`) in `sfu.turn`, and OBS tested from such a network |
+| Live | Streamers behind company firewalls can publish | a TURN relay: `sfu.turn.bundled` (worker pods), `infra/scaleway/sfu-support` (Scaleway) or your coturn in `sfu.turn`, and OBS tested from such a network |
 | Live | Enough SFU capacity for the largest event | load test with `infra/onprem/load.sh`; see below |
 | Operations | Alerts reach a person | Alertmanager receivers (e-mail, Slack, on-call tool) for the `Ochocast*` alerts |
 | Operations | Upgrades rehearsed | the next chart version applied on staging first (docs/upgrading.md) |
