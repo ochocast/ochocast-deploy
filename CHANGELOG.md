@@ -25,6 +25,11 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 - `contract/check.py` finds settings read through a helper defined in the same file
   (`const seconds = (name) => Number(process.env[name])`), whatever its name: four render settings
   were missed before.
+- `contract/check.py` also reads the frontend's code (`frontend/src`, `getEnv('REACT_APP_...')`),
+  not only `frontend/env.sh`: a setting the code reads but `env.sh` does not pass was not seen
+  (`REACT_APP_WS_URL`, which falls back to the API URL).
+- `contract/ochocast-app-workflow.yml`: both checkouts with `persist-credentials: false` (no token
+  left where the template's script runs), `actions/checkout` on Node 24.
 
 ## 0.6.0
 

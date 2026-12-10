@@ -42,10 +42,11 @@ COMPONENTS = {
     "transcript": (["ffmpegServer/transcript"], (".py",)),
     "sfu": (["sfuServer"], (".go",)),
     "live-recorder": (["liveRecoder"], (".go",)),
-    "frontend": (["frontend/env.sh"], (".sh",)),
+    # env.sh writes the settings the browser gets; the code reads them with getEnv('REACT_APP_...').
+    "frontend": (["frontend/env.sh", "frontend/src"], (".sh", ".ts", ".tsx")),
 }
 SKIP_DIRS = {"node_modules", "dist", "test", "tests", "testing", "__tests__", "e2e", "archive", "mocks"}
-SKIP_FILE = re.compile(r"(\.spec\.ts|\.test\.ts|_test\.go|test_[^/]*\.py|\.e2e-spec\.ts)$")
+SKIP_FILE = re.compile(r"(\.spec\.tsx?|\.test\.tsx?|_test\.go|test_[^/]*\.py|\.e2e-spec\.ts|\.stories\.tsx?)$")
 
 PATTERNS = {
     ".ts": [
@@ -66,6 +67,7 @@ PATTERNS = {
     ],
     ".sh": [r"\$\{?(REACT_APP_[A-Z0-9_]+)"],
 }
+PATTERNS[".tsx"] = PATTERNS[".ts"]
 # Names read through a helper: required('X'), positiveInteger('X', 7200), envBool("X")... Any call
 # whose first argument is an UPPER_CASE string, when a word of the function's name (camelCase or
 # snake_case) says it reads a setting: env, int, integer, number, bool, required, optional,
@@ -74,7 +76,7 @@ PATTERNS = {
 HELPER_CALL = re.compile(r"\b([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>)?\s*\(\s*['\"`]([A-Z][A-Z0-9_]+)['\"`]")
 HELPER_WORD = re.compile(r"^(?:env|envs|environment|int|ints|integer|integers|num|number|numbers|"
                          r"bool|boolean|required|optional|setting|settings|config|configs|configuration)$")
-HELPER_EXTS = (".ts", ".go")
+HELPER_EXTS = (".ts", ".tsx", ".go")
 
 
 def reads_setting(function):
@@ -130,7 +132,7 @@ def names_in(text, ext):
         for match in HELPER_CALL.finditer(text):
             if reads_setting(match.group(1)) or match.group(1) in helpers:
                 names.setdefault(match.group(2), match.start())
-    if ext == ".ts":
+    if ext in (".ts", ".tsx"):
         for match in TS_NAME_LIST.finditer(text):
             for name in re.findall(r"['\"]([A-Z][A-Z0-9_]+)['\"]", match.group(1)):
                 names.setdefault(name, match.start())
