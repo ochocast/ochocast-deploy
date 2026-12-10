@@ -45,11 +45,24 @@
 {{- if and (eq $v.sfu.mode "external") (not $v.sfu.external.url) -}}
 {{- fail "sfu.mode=external needs sfu.external.url" -}}
 {{- end -}}
+{{- with $v.sfu.turn.bundled -}}
+{{- if .enabled -}}
+{{- if ne $v.sfu.mode "kubernetes" -}}
+{{- fail "sfu.turn.bundled needs sfu.mode=kubernetes (with sfu.mode=scaleway, infra/scaleway/sfu-support runs coturn: give it in sfu.turn.urls)" -}}
+{{- end -}}
+{{- if not .host -}}
+{{- fail "sfu.turn.bundled.host is required: the public name or address of the node coturn runs on" -}}
+{{- end -}}
+{{- if ge (int .relayPortMin) (int .relayPortMax) -}}
+{{- fail "sfu.turn.bundled.relayPortMin must be below relayPortMax" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if $v.sfu.turn.urls -}}
 {{- if not (has $v.sfu.mode (list "kubernetes" "scaleway")) -}}
 {{- fail "sfu.turn needs sfu.mode kubernetes or scaleway (the release runs the workers); with sfu.mode=external, give TURN_SERVER, TURN_USERNAME and TURN_PASSWORD to your SFU workers" -}}
 {{- end -}}
-{{- if not $v.sfu.turn.existingSecret -}}
+{{- if and (not $v.sfu.turn.existingSecret) (not $v.sfu.turn.bundled.enabled) -}}
 {{- fail "sfu.turn.urls needs sfu.turn.existingSecret: a Secret with the TURN user and password (keys sfu.turn.usernameKey and passwordKey)" -}}
 {{- end -}}
 {{- end -}}

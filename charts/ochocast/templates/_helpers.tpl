@@ -316,22 +316,34 @@ affinity:
 
 {{/* TURN relay of the SFU workers (sfu.turn): pods with sfu.mode=kubernetes, the control plane
      (copied to worker VMs) with sfu.mode=scaleway. */}}
+{{- define "ochocast.sfuTurn.secretName" -}}
+{{- default (printf "%s-turn" (include "ochocast.fullname" .)) .Values.sfu.turn.existingSecret -}}
+{{- end -}}
+
+{{/* TURN URLs, comma-separated: sfu.turn.urls, or the bundled coturn's. */}}
+{{- define "ochocast.sfuTurn.urls" -}}
+{{- $t := .Values.sfu.turn -}}
+{{- if $t.urls -}}
+{{- join "," $t.urls -}}
+{{- else if $t.bundled.enabled -}}
+{{- printf "turn:%s:%d?transport=udp,turn:%s:%d?transport=tcp" $t.bundled.host (int $t.bundled.port) $t.bundled.host (int $t.bundled.port) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ochocast.sfuTurn.env" -}}
-{{- with .Values.sfu.turn }}
-{{- if .urls }}
+{{- with include "ochocast.sfuTurn.urls" . }}
 - name: TURN_SERVER
-  value: {{ join "," .urls | quote }}
+  value: {{ . | quote }}
 - name: TURN_USERNAME
   valueFrom:
     secretKeyRef:
-      name: {{ .existingSecret }}
-      key: {{ .usernameKey }}
+      name: {{ include "ochocast.sfuTurn.secretName" $ }}
+      key: {{ $.Values.sfu.turn.usernameKey }}
 - name: TURN_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ .existingSecret }}
-      key: {{ .passwordKey }}
-{{- end }}
+      name: {{ include "ochocast.sfuTurn.secretName" $ }}
+      key: {{ $.Values.sfu.turn.passwordKey }}
 {{- end }}
 {{- end -}}
 

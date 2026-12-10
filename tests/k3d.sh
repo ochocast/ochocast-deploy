@@ -104,7 +104,9 @@ set_=(--set host=$host --set ingress.className=traefik --set ingress.tls.enabled
   --set oidc.bundled.registrationAllowed=true --set oidc.bundled.replicas=2
   --set redis.mode=bundled --set backend.replicas=2
   --set recorder.enabled=true --set sfu.mode=kubernetes --set sfu.kubernetes.host=sfu.$host
-  --set sfu.kubernetes.autoscaling.maxReplicas=1 --set sfu.kubernetes.drainTimeoutSeconds=300)
+  --set sfu.kubernetes.autoscaling.maxReplicas=1 --set sfu.kubernetes.drainTimeoutSeconds=300
+  --set sfu.turn.bundled.enabled=true --set sfu.turn.bundled.host=k3d-$cluster-server-0
+  --set 'sfu.turn.bundled.allowedPeerIPs={172.16.0.0-172.31.255.255}')
 # The imported images exist only on the nodes: never pull them (the contract-<N> tag is pulled Always).
 [ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
 helm install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-minimal.yaml "${set_[@]}" \
@@ -120,6 +122,19 @@ curl_ $base/auth/realms/ochocast/.well-known/openid-configuration | grep -q "\"i
 ! curl_ $base/auth/realms/master/.well-known/openid-configuration | grep -q '"issuer"' \
   && ! curl_ $base/auth/admin/master/console/ | grep -qi keycloak \
   && ok "admin console and master realm not public" || bad "Keycloak admin reachable from the public site"
+
+echo "[TURN relay]"
+# The k3d nodes sit on a private Docker network: allowedPeerIPs opens it, nothing else private.
+turn_ip=$(k get pod -l app.kubernetes.io/component=turn -o jsonpath='{.items[0].status.hostIP}')
+turn_out=$(k exec deploy/$rel-turn -- sh -c "turnutils_uclient -y -n 5 -m 1 -l 120 -u \"\$TURN_USERNAME\" -w \"\$TURN_PASSWORD\" $turn_ip" 2>&1)
+grep -q 'Total lost packets 0 (' <<<"$turn_out" \
+  && ok "bundled coturn allocates relays with the generated user and relays media between them" \
+  || bad "TURN relay: $(tail -3 <<<"$turn_out" | tr '\n' ' ')"
+turn_bad=$(k exec deploy/$rel-turn -- sh -c "turnutils_uclient -n 1 -m 1 -e 10.43.0.10 -r 53 -u \"\$TURN_USERNAME\" -w \"\$TURN_PASSWORD\" $turn_ip" 2>&1)
+grep -qiE 'forbidden|403' <<<"$turn_bad" \
+  && ok "coturn refuses to relay into the cluster network" || bad "coturn relays to 10.43.0.10: $(tail -2 <<<"$turn_bad" | tr '\n' ' ')"
+k exec $rel-sfu-worker-0 -- env 2>/dev/null | grep -q "^TURN_SERVER=turn:k3d-$cluster-server-0:3478" \
+  && ok "SFU workers get the bundled TURN relay" || bad "SFU workers lack TURN_SERVER"
 
 echo "[register + token]"
 register_token

@@ -132,7 +132,7 @@ What you must provide if you bring your own instead of using the template's.
 | SFU | A control plane URL the browser and backend reach, and at least one registered worker with a public IP and an open UDP range. | `POST /room/create` returns `ready` |
 | Job queue | Transcoding on: the SQS query API over HTTPS (`ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, SigV4), two queues with a visibility timeout above the longest job (65 minutes) and a dead-letter queue. Or the bundled one. | the relays log `relaying <queue> to <worker>`, then no `receive failed` |
 | Transcription | Subtitles on: memory for the model (2 GB for `small`), outbound HTTPS to Hugging Face on first start (or a pre-filled model volume), the S3 endpoint over HTTPS. | the nightly batch logs, or `POST /start` on the controller |
-| TURN | Optional. coturn with long-term credentials, UDP/TCP 3478 and a relay range, given to the SFU workers with `sfu.turn` (chart) or `TURN_*` (Compose). | a Trickle ICE test lists a `relay` candidate |
+| TURN | Optional. coturn with long-term credentials, UDP/TCP 3478 and a relay range, given to the SFU workers with `sfu.turn` (chart) or `TURN_*` (Compose); `sfu.turn.bundled` runs it in the cluster next to worker pods. | a Trickle ICE test lists a `relay` candidate |
 
 ## Equivalent services
 

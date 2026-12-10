@@ -8,6 +8,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   ingress (AWS ALB, Google Cloud load balancer, Cloudflare...). Public URLs stay https and every
   feature works, transcoding and Scaleway recording included; the Ingresses get no certificate.
   Before, such a setup sent http URLs to browsers and the backend refused to start with transcoding.
+- `sfu.turn.bundled`: a coturn relay in the cluster for `sfu.mode=kubernetes`, on the node's
+  network like the workers, user and password generated, relaying only to public addresses unless
+  `allowedPeerIPs` opens a private range. `tests/k3d.sh` allocates relays through it and checks it
+  refuses to relay into the cluster network.
 - `media-e2e` runs twice: TLS ended by the ingress, and by a proxy in front of it.
 
 ## 0.6.0
