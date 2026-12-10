@@ -111,7 +111,11 @@ set_=(--set host=$host --set ingress.className=traefik --set ingress.tls.enabled
 [ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
 helm install $rel charts/ochocast -n $ns -f charts/ochocast/examples/values-minimal.yaml "${set_[@]}" \
   --wait --timeout 15m >"$tmp/helm.log" 2>&1 && ok "helm install from an empty database (2 backends, 2 Keycloaks, SFU)" \
-  || { bad "helm install"; tail -5 "$tmp/helm.log"; k get pods; exit 1; }
+  || { bad "helm install"; tail -5 "$tmp/helm.log"; k get pods
+       for p in $(k get pods --no-headers | awk '$2 !~ /^([0-9]+)\/\1$/ && $3 != "Completed" {print $1}'); do
+         echo "  [$p]"; k logs "$p" --all-containers --tail 15 2>&1 | sed 's/^/    /'
+         k logs "$p" --all-containers --previous --tail 15 2>/dev/null | sed 's/^/    (previous) /'
+       done; exit 1; }
 [ "$(k get pods -o jsonpath='{range .items[*]}{.spec.containers[*].securityContext.capabilities.drop}{"\n"}{end}' | grep -c ALL)" -ge 9 ] \
   && ok "pods run with every capability dropped" || bad "pods without hardening"
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
