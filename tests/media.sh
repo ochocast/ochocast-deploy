@@ -272,7 +272,7 @@ if [ -n "${LOCAL_IMAGES:-}" ]; then
     docker tag "${pair%%:*}:local" "ghcr.io/ochocast/ochocast-deploy/${pair##*:}:$app" || bad "no image ${pair%%:*}:local"
     imgs+=("ghcr.io/ochocast/ochocast-deploy/${pair##*:}:$app")
   done
-  k3d image import -c $cluster "${imgs[@]}" >/dev/null 2>&1 && ok "local images imported as the chart defaults" || bad "image import"
+  import_images $cluster "${imgs[@]}"
 fi
 # Pods reach the public names as browsers do: through Traefik, or through the edge proxy.
 front=traefik.kube-system.svc.cluster.local; [ $tls_at = edge ] && front=edge.$ns.svc.cluster.local

@@ -2,6 +2,14 @@
 
 Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.md`](docs/upgrading.md).
 
+## Unreleased
+
+- The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
+  its tag (a two-platform index with attestations), the image never reached the k3d nodes with
+  Docker's containerd image store: `k3d image import` reported success and the pods stayed in
+  `ImagePullBackOff` until the install timed out. `tests/k3d.sh` and `tests/media.sh` now check that
+  the node holds every imported image, and stop with k3d's output when it does not.
+
 ## 0.7.0
 
 - `ingress.tls.terminatedUpstream`: TLS ended by a load balancer, CDN or tunnel in front of the
