@@ -427,7 +427,14 @@ jobs:
           sudo chmod +x /usr/local/bin/k3d
       # The spoken test video; Whisper must hear words.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
-      - run: tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
+      # Seven images and their copies in the cluster: room is made while they come, as in ci.yml.
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
+          cleanup=$!
+          tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
+          status=$?
+          wait "$cleanup" || status=1
+          exit "$status"
         env:
           REGISTRY: ghcr.io/${{ github.repository }}
           TAG: ${{ needs.contract.outputs.tag }}
