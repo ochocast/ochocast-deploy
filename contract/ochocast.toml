@@ -233,3 +233,8 @@ REACT_APP_AUTHORIZATION_ENDPOINT = "chart"
 REACT_APP_CLIENT_ID = "chart"
 REACT_APP_REDIRECT_URI = "chart"
 REACT_APP_SFU_CONTROL_PLANE_URL = "chart"
+# Falls back to REACT_APP_API_URL and REACT_APP_API_PORT; env.sh does not pass it to the browser.
+REACT_APP_WS_URL = "default"
+# Set by the frontend image's build (react-scripts), not at run time.
+NODE_ENV = "default"
+PUBLIC_URL = "default"

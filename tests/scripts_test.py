@@ -374,6 +374,13 @@ class ContractCheck(unittest.TestCase):
         go = 'func durationEnv(name string, d time.Duration) time.Duration {\n v := os.Getenv(name)\n return d }\nt := durationEnv("GO_DURATION", time.Second)'
         self.assertEqual(self.names(go, ".go"), {"GO_DURATION"})
 
+    def test_finds_frontend_settings_read_in_components(self):
+        tsx = """
+            const url = getEnv('REACT_APP_FROM_COMPONENT') || fallback;
+            return <div title={getEnv("REACT_APP_IN_JSX")} />;
+        """
+        self.assertEqual(self.names(tsx, ".tsx"), {"REACT_APP_FROM_COMPONENT", "REACT_APP_IN_JSX"})
+
     def test_ignores_other_calls_with_upper_case_strings(self):
         ts = """
             this.logger.warn('UPLOAD_FAILED');
