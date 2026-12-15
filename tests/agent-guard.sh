@@ -251,7 +251,6 @@ cp /tmp/x tests/agent-guard.sh
 C
 expect ask <<'C'
 git push -u origin my-branch
-git push
 gh pr create --fill
 gh api -X DELETE repos/o/r/branches/x
 gh api repos/o/r/issues -f title=x
@@ -275,10 +274,14 @@ git init -q -b main "$tmp/on-main"; git init -q -b topic "$tmp/on-topic"
 expect deny <<<"git -C $tmp/on-main push"
 expect deny <<<"git -C $tmp/on-main push origin HEAD"
 expect ask <<<"git -C $tmp/on-topic push"
+# A bare "git push" goes by the branch checked out where it runs: test it in both repositories, never
+# in this checkout (on main in CI after a merge, where the guard rightly refuses it).
+cd "$tmp/on-main"; expect deny <<<"git push"; cd - >/dev/null
+cd "$tmp/on-topic"; expect ask <<<"git push"; cd - >/dev/null
 
 echo "[hook]"
 [ "$(hook '{"tool_name":"Bash","tool_input":{"command":"tofu destroy"}}')" = deny ] && ok "a denied command" || bad "a denied command"
-[ "$(hook '{"tool_name":"Bash","tool_input":{"command":"git push"}}')" = ask ] && ok "an approval" || bad "an approval"
+[ "$(cd "$tmp/on-topic" && hook '{"tool_name":"Bash","tool_input":{"command":"git push"}}')" = ask ] && ok "an approval" || bad "an approval"
 [ "$(hook '{"tool_name":"Bash","tool_input":{"command":"ls"}}')" = pass ] && ok "no answer for a harmless command" || bad "a harmless command"
 [ "$(hook '{"tool_name":"Bash","tool_input":{"command":"ls\ntofu destroy"}}')" = deny ] && ok "a command on a second line" || bad "a second line"
 [ "$(cd charts && hook '{"tool_name":"Bash","tool_input":{"command":"tofu destroy"}}')" = deny ] && ok "from a subdirectory" || bad "from a subdirectory"
