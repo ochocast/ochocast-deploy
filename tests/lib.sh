@@ -1,4 +1,4 @@
-# Shared by tests/compose.sh and tests/k3d.sh. Callers set $host, $base and $tmp before calling.
+# Shared by the end-to-end tests. Callers set $host, $base and $tmp before calling ($ns too for helm_wait).
 fails=0
 # ffmpeg 8.1 (WHIP output, x264, Opus) to make test videos and publish test lives. Not 8.0: its WHIP
 # output sometimes draws a negative SSRC and refuses to start.
@@ -27,6 +27,37 @@ import_images() {
   bad "image import: k3d reported success but the node lacks ${missing[*]}"
   echo "    import a single-platform image (pull the platform's manifest by digest, not the index tag)"
   exit 1
+}
+
+# helm_wait <log> <helm arguments>...: runs helm (an install with --wait) and stops it as soon as a pod
+# in $ns cannot start, instead of holding the test until --timeout (15 minutes):
+# - a container that cannot be created (bad secret or config map reference, invalid image name);
+# - a container restarted 5 times: CrashLoopBackOff (Keycloak restarts once in a normal install);
+# - an image that has failed to pull for 3 minutes (a registry error may clear before that).
+# Writes why to the log, after helm's output. Bash 3.2: no "wait -n".
+helm_wait() {
+  local log=$1 pid pods stuck='' pulling pull_polls=0 _; shift
+  helm "$@" >"$log" 2>&1 & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -0 "$pid" 2>/dev/null || break
+    pods=$(kubectl -n "$ns" get pods -o json 2>/dev/null) || continue
+    stuck=$(jq -r '.items[] | .metadata.name as $p | (.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[]
+      | select(.restartCount >= 5 or ((.state.waiting.reason // "") | test("^(CreateContainerConfigError|CreateContainerError|InvalidImageName|ErrImageNeverPull)$")))
+      | "\($p) \(.name): \(.state.waiting.reason // "running") after \(.restartCount) restarts"' <<<"$pods" | head -5)
+    pulling=$(jq -r '.items[] | .metadata.name as $p | (.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[]
+      | select((.state.waiting.reason // "") | test("^(ErrImagePull|ImagePullBackOff)$"))
+      | "\($p) \(.name): \(.state.waiting.reason) \(.image)"' <<<"$pods" | head -5)
+    if [ -n "$pulling" ]; then pull_polls=$((pull_polls + 1)); else pull_polls=0; fi
+    [ "$pull_polls" -ge 18 ] && stuck=$pulling
+    [ -n "$stuck" ] && break
+  done
+  if [ -n "$stuck" ]; then
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    printf 'stopped helm before its timeout, a pod cannot start:\n%s\n' "$stuck" >>"$log"
+    return 1
+  fi
+  wait "$pid"
 }
 
 # The site and its storage (s3.<host>: the browser uploads video parts there with signed URLs).

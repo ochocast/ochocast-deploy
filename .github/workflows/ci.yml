@@ -17,6 +17,33 @@ permissions:
   contents: read
 
 jobs:
+  # Which end-to-end suites a pull request concerns: a change elsewhere (docs, Terraform, contract...)
+  # skips live-e2e and media-e2e (about 1 pull request in 4). Pushes to main and manual runs run both.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      media: ${{ steps.files.outputs.media }}
+      live: ${{ steps.files.outputs.live }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - id: files
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            printf '%s\n' media=true live=true >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          # A pull request is checked out as its merge commit: its first parent is the base branch.
+          files=$(git diff --name-only HEAD^1 HEAD)
+          printf '%s\n' "$files"
+          has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
+          shared='^(\.github/workflows/ci\.yml|tests/lib\.sh)$'
+          # media.sh reads the S3 and Caddy images from compose/docker-compose.yml.
+          media="$shared|^charts/|^tests/(media|app-images)\.sh$|^compose/docker-compose\.yml$"
+          { echo "media=$(has "$media")"; echo "live=$(has "$shared|^compose/|^tests/live\.sh$")"; } | tee -a "$GITHUB_OUTPUT"
+
   chart:
     runs-on: ubuntu-latest
     steps:
@@ -104,6 +131,8 @@ jobs:
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/media-compose.sh
 
   live-e2e:
+    needs: changes
+    if: needs.changes.outputs.live == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +145,9 @@ jobs:
 
   chart-e2e:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read   # the images images.yml published, while the packages are private
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,20 +161,31 @@ jobs:
       - run: |
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
-      # Built from the application's main, so the job does not depend on published images.
-      - run: |
-          docker build -q -t ochocast-frontend:local ochocast-src/frontend
-          docker build -q -t ochocast-backend:local ochocast-src/backend
-          docker build -q -t ochocast-live-recorder:local ochocast-src/liveRecoder
-          docker build -q -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer
-          docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
+      # A failed login only means building every image below.
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The images images.yml published for this application commit (20-30 s), else built from it in
+      # parallel (2-4 min): the job never waits for images.yml, which catches up within the hour.
+      - run: tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu
+        env:
+          APP_SRC: ochocast-src
+          REGISTRY: ghcr.io/${{ github.repository }}
       - run: LOCAL_IMAGES=1 tests/k3d.sh
 
   # Transcoding, merging and subtitles over HTTPS (test CA), from an empty cluster and database, with
   # TLS ended by the ingress, then by a proxy in front of it (a cloud load balancer's setup).
   media-e2e:
+    needs: changes
+    if: needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read   # the images images.yml published, while the packages are private
     strategy:
       fail-fast: false
       matrix:
@@ -163,21 +206,24 @@ jobs:
           sudo chmod +x /usr/local/bin/k3d
       # The spoken test video; Whisper must hear words.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
-      # Seven images and their copies in the cluster: make room.
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-      # Built from the application's main, in parallel, so the job does not depend on published images.
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Seven images and their copies in the cluster: room is made while they come (published for this
+      # application commit, else built from it in parallel, as in chart-e2e).
       - run: |
-          build() { docker build -q "$@" >/dev/null || { echo "::error::docker build $*"; return 1; }; }
-          build -t ochocast-frontend:local ochocast-src/frontend &
-          build -t ochocast-backend:local ochocast-src/backend &
-          build -t ochocast-live-recorder:local ochocast-src/liveRecoder &
-          build -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer &
-          build -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer &
-          build -t ochocast-ffmpeg-worker:local ochocast-src/ffmpegServer &
-          build -t ochocast-transcript:local --target cpu -f ochocast-src/ffmpegServer/Dockerfile.transcript ochocast-src/ffmpegServer &
-          failed=0
-          for p in $(jobs -p); do wait "$p" || failed=1; done
-          exit $failed
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
+          cleanup=$!
+          tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
+          status=$?
+          wait "$cleanup" || status=1
+          exit "$status"
+        env:
+          APP_SRC: ochocast-src
+          REGISTRY: ghcr.io/${{ github.repository }}
       - run: TLS_AT=${{ matrix.tls_at }} LOCAL_IMAGES=1 tests/media.sh
 
   secrets:

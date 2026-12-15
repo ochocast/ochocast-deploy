@@ -13,9 +13,9 @@ name: images
 #    scanned digest with Sigstore (keyless) and tags it ghcr.io/<this repository>/<name>:sha-<12
 #    characters of the commit>, kept for pinning and rollback. An image failing does not hold back
 #    the others' sha- tags.
-# 4. e2e: installs the chart with those images on a k3d cluster (tests/k3d.sh), then checks
-#    transcoding, merging and subtitles over HTTPS on another one (tests/media.sh), only when all
-#    seven were published.
+# 4. e2e-k3d and e2e-media, at once: install the chart with those images on a k3d cluster
+#    (tests/k3d.sh), and check transcoding, merging and subtitles over HTTPS on another one
+#    (tests/media.sh), only when all seven were published.
 # 5. promote: moves "contract-<N>", the chart's default tag (appVersion), to those images.
 # Runs every hour (it stops after the contract check when contract-<N> already is the application's
 # newest commit), when the chart or the contract change here, or by hand for any application ref.
@@ -30,7 +30,7 @@ on:
     - cron: "17 * * * *"
   push:
     branches: [main]
-    paths: [charts/**, contract/**, tests/k3d.sh, tests/media.sh, tests/lib.sh, .github/workflows/images.yml]
+    paths: [charts/**, contract/**, tests/k3d.sh, tests/media.sh, tests/lib.sh, tests/app-images.sh, .github/workflows/images.yml]
   workflow_dispatch:
     inputs:
       ref:
@@ -370,13 +370,15 @@ jobs:
           sarif_file: trivy-${{ matrix.name }}-arm64.sarif
           category: image-${{ matrix.name }}-arm64
 
-  e2e:
-    # Every image published (all seven publish jobs passed their gates).
+  # Every image published (all seven publish jobs passed their gates). The two tests run at once, each
+  # on its own runner and cluster: the chart in its production shape (tests/k3d.sh), and transcoding,
+  # merging and subtitles over HTTPS (tests/media.sh). promote needs both.
+  e2e-k3d:
     needs: [contract, publish]
     # sha- tags exist only for runs on main (a manual run on a branch only builds and scans).
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
@@ -393,26 +395,47 @@ jobs:
       - run: |
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
-      # The published images of this commit, imported into the cluster (works while packages are private).
-      # Each tag is a two-platform index with attestations. Pulled by its tag, Docker's containerd image
-      # store keeps the whole index with only amd64 present, and "k3d image import" then leaves nothing
-      # on the node (the pods try ghcr and time out). Pull the amd64 manifest by digest instead.
-      - run: |
-          for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript; do
-            r="ghcr.io/${{ github.repository }}/$i"
-            digest=$(docker buildx imagetools inspect "$r:${{ needs.contract.outputs.tag }}" --raw \
-              | jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | if length == 1 then .[0].digest else error("not one linux/amd64 manifest") end')
-            docker pull -q "$r@$digest"
-            name=$i; case $i in ochocast-*) ;; *) name=ochocast-$i ;; esac
-            docker tag "$r@$digest" "$name:local"
-          done
+      # The published images of this commit, never a build: their linux/amd64 manifests by digest
+      # (tests/app-images.sh says why), imported into the cluster by the test.
+      - run: tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu
+        env:
+          REGISTRY: ghcr.io/${{ github.repository }}
+          TAG: ${{ needs.contract.outputs.tag }}
+          PUBLISHED: only
       - run: LOCAL_IMAGES=1 tests/k3d.sh
-      # Transcoding, merging and subtitles over HTTPS with the same images (tests/media.sh).
+
+  e2e-media:
+    needs: [contract, publish]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v4.2.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
+          sudo chmod +x /usr/local/bin/k3d
+      # The spoken test video; Whisper must hear words.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
+      - run: tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
+        env:
+          REGISTRY: ghcr.io/${{ github.repository }}
+          TAG: ${{ needs.contract.outputs.tag }}
+          PUBLISHED: only
       - run: LOCAL_IMAGES=1 tests/media.sh
 
   promote:
-    needs: [contract, e2e]
+    needs: [contract, e2e-k3d, e2e-media]
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.promote)
     runs-on: ubuntu-latest
     timeout-minutes: 15
