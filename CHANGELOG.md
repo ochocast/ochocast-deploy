@@ -12,8 +12,9 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 - Faster end-to-end CI, the tests unchanged. `tests/app-images.sh` gives `chart-e2e` and
   `media-e2e` the images the `images` workflow published for the application commit under test (a
   20-30 s pull, the linux manifest by digest), and builds in parallel only those not published yet,
-  instead of building them all every time (2-4 min). In `media-e2e` the disk cleanup runs under the
-  job's setup and espeak-ng installs during the pulls. The `images` workflow's `e2e` job is now
+  instead of building them all every time (2-4 min). `media-e2e` cleans the disk only on a runner
+  short of room (1-2 min saved on the current ones), under the job's setup, and installs espeak-ng
+  during the pulls. The `images` workflow's `e2e` job is now
   `e2e-k3d` and `e2e-media`, running at once; `promote` needs both.
 
 ## 0.7.0

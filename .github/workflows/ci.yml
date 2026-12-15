@@ -161,9 +161,13 @@ jobs:
         tls_at: [ingress, edge]
     name: media-e2e (TLS at ${{ matrix.tls_at }})
     steps:
-      # Seven images and their copies in the cluster need room: the cleanup (1-2 min) starts first and
-      # runs while the job sets up; the test waits for it.
+      # Seven images and their copies in the cluster take about 15 GB. A runner short of room is
+      # cleaned (1-2 min) while the job sets up, and the test waits for it; the 145 GB runners (100 GB
+      # free) are not.
       - run: |
+          free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+          echo "$free GB free"
+          [ "$free" -ge 40 ] && exit 0
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
           echo "CLEANUP_PID=$!" >>"$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,7 +197,7 @@ jobs:
           tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
           status=$?
           wait "$espeak" || { echo "::error::espeak-ng did not install"; status=1; }
-          while [ -e "/proc/$CLEANUP_PID" ]; do sleep 1; done
+          while [ -n "${CLEANUP_PID:-}" ] && [ -e "/proc/$CLEANUP_PID" ]; do sleep 1; done
           exit "$status"
         env:
           APP_SRC: ochocast-src

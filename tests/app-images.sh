@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Makes ochocast-<name>:local, the images tests/k3d.sh and tests/media.sh use with LOCAL_IMAGES=1, for
 # one commit of the application: the image .github/workflows/images.yml published for that commit
-# (tag sha-<12 characters>, scanned and signed) when there is one, else built from the checkout. All
-# images at once. A pull takes seconds where a build takes minutes.
+# (tag sha-<12 characters>, scanned and signed) when there is one, else built from the checkout. A pull
+# takes seconds where a build takes minutes; the builds run at once.
 # Usage: APP_SRC=<application checkout> tests/app-images.sh <name>...
 #   names, as published: ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu
 #   ffmpeg-worker transcript
@@ -25,17 +25,22 @@ tag=${TAG:-}
 if [ -z "$tag" ]; then head=$(git -C "$src" rev-parse HEAD) || exit 2; tag=sha-${head:0:12}; fi
 arch=$(docker version -f '{{.Server.Arch}}') || exit 1
 
-# fetch <name>: pulls or builds it, then tags it ochocast-<name>:local.
-fetch() {
-  local n=$1 local_=ochocast-${1#ochocast-} digest ctx file='' target=''
-  if [ "$mode" != never ] && digest=$(docker buildx imagetools inspect "$registry/$n:$tag" --raw 2>/dev/null \
+# pull <name>: the published image, tagged ochocast-<name>:local. One pull at a time, as images.yml
+# did: after parallel pulls, k3d once reported an import as done and the node lacked the images.
+pull() {
+  local n=$1 digest
+  digest=$(docker buildx imagetools inspect "$registry/$n:$tag" --raw 2>/dev/null \
     | jq -er --arg a "$arch" '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $a)]
-        | if length == 1 then .[0].digest else error("not one linux manifest") end' 2>/dev/null); then
-    if docker pull -q "$registry/$n@$digest" >/dev/null && docker tag "$registry/$n@$digest" "$local_:local"; then
-      echo "  $local_:local  published $n:$tag ($digest)"; return 0
-    fi
-    echo "  $n:$tag: pull failed"
+        | if length == 1 then .[0].digest else error("not one linux manifest") end' 2>/dev/null) || return 1
+  if docker pull -q "$registry/$n@$digest" >/dev/null && docker tag "$registry/$n@$digest" "ochocast-${n#ochocast-}:local"; then
+    echo "  ochocast-${n#ochocast-}:local  published $n:$tag ($digest)"; return 0
   fi
+  echo "  $n:$tag: pull failed"; return 1
+}
+
+# build <name>: builds it from the checkout, tagged ochocast-<name>:local.
+build() {
+  local n=$1 local_=ochocast-${1#ochocast-} ctx file='' target=''
   [ "$mode" = only ] && { echo "::error::$registry/$n:$tag: no published linux/$arch image"; return 1; }
   case $n in
     ochocast-frontend) ctx=frontend ;;
@@ -53,8 +58,12 @@ fetch() {
     || { echo "::error::docker build $n"; return 1; }
 }
 
+todo=()
+for n in "$@"; do
+  { [ "$mode" != never ] && pull "$n"; } || todo+=("$n")
+done
 pids=()
-for n in "$@"; do fetch "$n" & pids+=($!); done
+for n in ${todo[@]+"${todo[@]}"}; do build "$n" & pids+=($!); done
 failed=0
-for p in "${pids[@]}"; do wait "$p" || failed=1; done
+for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || failed=1; done
 exit $failed

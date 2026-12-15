@@ -427,13 +427,19 @@ jobs:
           sudo chmod +x /usr/local/bin/k3d
       # The spoken test video; Whisper must hear words.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
-      # Seven images and their copies in the cluster: room is made while they come, as in ci.yml.
+      # Seven images and their copies in the cluster (about 15 GB): room is made while they come on a
+      # runner short of it, as in ci.yml.
       - run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
-          cleanup=$!
+          free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+          echo "$free GB free"
+          cleanup=
+          if [ "$free" -lt 40 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
+            cleanup=$!
+          fi
           tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
           status=$?
-          wait "$cleanup" || status=1
+          if [ -n "$cleanup" ]; then wait "$cleanup" || status=1; fi
           exit "$status"
         env:
           REGISTRY: ghcr.io/${{ github.repository }}
