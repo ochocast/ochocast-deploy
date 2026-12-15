@@ -4,6 +4,25 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- `infra/scaleway`, first run on real Scaleway (Talos v1.11.5, Kubernetes 1.34.0). Fixed:
+  - **Flannel used the nodes' public IPs for VXLAN**, which the security groups drop: pods on
+    different nodes could not reach each other, DNS included, so the CSI driver could not reach the
+    Scaleway API and no volume was created. `cluster/` now passes Flannel
+    `--iface-can-reach=<first address of private_network_cidr>`, so the overlay uses the private
+    network. **Existing clusters**: re-applying the Talos config does not update Flannel's manifest;
+    add the same argument to the `kube-flannel` DaemonSet in `kube-system`.
+  - Talos enforces Pod Security "baseline": Traefik (`hostNetwork`) was refused. `platform/install.sh`
+    labels `traefik`, `scaleway-csi` and `monitoring` privileged before installing; other namespaces
+    stay at baseline.
+  - The Sealed Secrets Helm repository moved to `https://bitnami.github.io/sealed-secrets` (the old
+    URL returns 404). Same chart version.
+  - node-exporter and Traefik's metrics both bound port 9100 on the host: node-exporter now listens on
+    9101.
+  - Grafana's volume attaches to one node at a time, so a rolling update waited forever:
+    `deploymentStrategy: Recreate`. On an existing install, Helm's server-side apply refuses that
+    change; patch the Deployment once with
+    `{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`.
+
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in

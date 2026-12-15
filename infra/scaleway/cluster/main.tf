@@ -14,7 +14,14 @@ locals {
       install = { disk = var.talos_install_disk, wipe = true }
       network = { interfaces = [{ interface = "eth0", dhcp = true }] }
     }
-    cluster = var.cni == "none" ? { network = { cni = { name = "none" } } } : {}
+    # Flannel otherwise takes the default-route interface (public IP) for VXLAN, which the security
+    # groups drop: pods on different nodes, DNS included, could not reach each other.
+    cluster = {
+      none = { network = { cni = { name = "none" } } }
+      flannel = { network = { cni = { name = "flannel", flannel = {
+        extraArgs = ["--iface-can-reach=${cidrhost(var.private_network_cidr, 1)}"]
+      } } } }
+    }[var.cni]
   }
 }
 
