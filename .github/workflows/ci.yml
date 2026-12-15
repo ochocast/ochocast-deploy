@@ -25,7 +25,7 @@ jobs:
       media: ${{ steps.files.outputs.media }}
       live: ${{ steps.files.outputs.live }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - id: files
@@ -162,7 +162,7 @@ jobs:
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
       # A failed login only means building every image below.
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         continue-on-error: true
         with:
           registry: ghcr.io
@@ -206,7 +206,7 @@ jobs:
           sudo chmod +x /usr/local/bin/k3d
       # The spoken test video; Whisper must hear words.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         continue-on-error: true
         with:
           registry: ghcr.io
