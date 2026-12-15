@@ -10,6 +10,25 @@ bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 # everything first. Takes grep's options and pattern.
 contains() { local input; input=$(cat); grep -q "$@" <<<"$input"; }
 
+# import_images <cluster> <image>...: loads local images into the k3d nodes, then checks that the
+# server node has each one. "k3d image import" can report success and leave nothing: with Docker's
+# containerd image store, an image pulled from a multi-platform index is saved as that index with
+# only one platform present, and the node's containerd drops it. The pods would then try to pull
+# from the registry and the install would time out 15 minutes later. Stops the test at once instead.
+import_images() {
+  local cluster=$1 missing=() i; shift
+  if ! k3d image import -c "$cluster" "$@" >"$tmp/import.log" 2>&1; then
+    bad "image import"; tail -5 "$tmp/import.log"; exit 1
+  fi
+  for i in "$@"; do
+    docker exec "k3d-$cluster-server-0" crictl inspecti "$i" >/dev/null 2>&1 || missing+=("$i")
+  done
+  [ ${#missing[@]} -eq 0 ] && { ok "local images imported as the chart defaults"; return; }
+  bad "image import: k3d reported success but the node lacks ${missing[*]}"
+  echo "    import a single-platform image (pull the platform's manifest by digest, not the index tag)"
+  exit 1
+}
+
 # The site and its storage (s3.<host>: the browser uploads video parts there with signed URLs).
 curl_() { curl -s --resolve "$host:80:127.0.0.1" --resolve "s3.$host:80:127.0.0.1" --resolve "sfu.$host:80:127.0.0.1" "$@"; }
 # curl drops the Secure cookies Keycloak sets over plain http; keep them by hand. Body on stdout, headers in $tmp/h.

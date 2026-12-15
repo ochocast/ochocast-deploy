@@ -39,8 +39,7 @@ if [ -n "${LOCAL_IMAGES:-}" ]; then
   docker tag ochocast-live-recorder:local ghcr.io/ochocast/ochocast-deploy/live-recorder:$app
   docker tag ochocast-sfu-controlplane:local ghcr.io/ochocast/ochocast-deploy/sfu-controlplane:$app
   docker tag ochocast-sfu:local ghcr.io/ochocast/ochocast-deploy/sfu:$app
-  k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app >/dev/null 2>&1 \
-    && ok "local images imported as the chart defaults" || bad "image import"
+  import_images $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app
 fi
 # Pods reach the public names through Traefik, as browsers do.
 kubectl -n kube-system create configmap coredns-custom --from-literal=ochocast.override="

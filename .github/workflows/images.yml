@@ -394,11 +394,17 @@ jobs:
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
       # The published images of this commit, imported into the cluster (works while packages are private).
+      # Each tag is a two-platform index with attestations. Pulled by its tag, Docker's containerd image
+      # store keeps the whole index with only amd64 present, and "k3d image import" then leaves nothing
+      # on the node (the pods try ghcr and time out). Pull the amd64 manifest by digest instead.
       - run: |
           for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript; do
-            docker pull -q "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}"
+            r="ghcr.io/${{ github.repository }}/$i"
+            digest=$(docker buildx imagetools inspect "$r:${{ needs.contract.outputs.tag }}" --raw \
+              | jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | if length == 1 then .[0].digest else error("not one linux/amd64 manifest") end')
+            docker pull -q "$r@$digest"
             name=$i; case $i in ochocast-*) ;; *) name=ochocast-$i ;; esac
-            docker tag "ghcr.io/${{ github.repository }}/$i:${{ needs.contract.outputs.tag }}" "$name:local"
+            docker tag "$r@$digest" "$name:local"
           done
       - run: LOCAL_IMAGES=1 tests/k3d.sh
       # Transcoding, merging and subtitles over HTTPS with the same images (tests/media.sh).
