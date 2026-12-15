@@ -17,33 +17,6 @@ permissions:
   contents: read
 
 jobs:
-  # Which end-to-end suites a pull request concerns: a change elsewhere (docs, Terraform, contract...)
-  # skips live-e2e and media-e2e (about 1 pull request in 4). Pushes to main and manual runs run both.
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      media: ${{ steps.files.outputs.media }}
-      live: ${{ steps.files.outputs.live }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-      - id: files
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            printf '%s\n' media=true live=true >>"$GITHUB_OUTPUT"; exit 0
-          fi
-          # A pull request is checked out as its merge commit: its first parent is the base branch.
-          files=$(git diff --name-only HEAD^1 HEAD)
-          printf '%s\n' "$files"
-          has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
-          shared='^(\.github/workflows/ci\.yml|tests/lib\.sh)$'
-          # media.sh reads the S3 and Caddy images from compose/docker-compose.yml.
-          media="$shared|^charts/|^tests/(media|app-images)\.sh$|^compose/docker-compose\.yml$"
-          { echo "media=$(has "$media")"; echo "live=$(has "$shared|^compose/|^tests/live\.sh$")"; } | tee -a "$GITHUB_OUTPUT"
-
   chart:
     runs-on: ubuntu-latest
     steps:
@@ -131,8 +104,6 @@ jobs:
       - run: OCHOCAST_SRC=$PWD/ochocast-src tests/media-compose.sh
 
   live-e2e:
-    needs: changes
-    if: needs.changes.outputs.live == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,8 +150,6 @@ jobs:
   # Transcoding, merging and subtitles over HTTPS (test CA), from an empty cluster and database, with
   # TLS ended by the ingress, then by a proxy in front of it (a cloud load balancer's setup).
   media-e2e:
-    needs: changes
-    if: needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -192,6 +161,11 @@ jobs:
         tls_at: [ingress, edge]
     name: media-e2e (TLS at ${{ matrix.tls_at }})
     steps:
+      # Seven images and their copies in the cluster need room: the cleanup (1-2 min) starts first and
+      # runs while the job sets up; the test waits for it.
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
+          echo "CLEANUP_PID=$!" >>"$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,27 +178,30 @@ jobs:
       - run: |
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
-      # The spoken test video; Whisper must hear words.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         continue-on-error: true
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Seven images and their copies in the cluster: room is made while they come (published for this
-      # application commit, else built from it in parallel, as in chart-e2e).
+      # The images (published for this application commit, else built from it in parallel, as in
+      # chart-e2e) and espeak-ng for the spoken test video (Whisper must hear words), at once; the
+      # runner's package lists are refreshed only if the install needs it.
       - run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
-          cleanup=$!
+          { sudo apt-get install -y -qq espeak-ng || { sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng; }; } >/dev/null 2>&1 &
+          espeak=$!
           tests/app-images.sh ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu ffmpeg-worker transcript
           status=$?
-          wait "$cleanup" || status=1
+          wait "$espeak" || { echo "::error::espeak-ng did not install"; status=1; }
+          while [ -e "/proc/$CLEANUP_PID" ]; do sleep 1; done
           exit "$status"
         env:
           APP_SRC: ochocast-src
           REGISTRY: ghcr.io/${{ github.repository }}
       - run: TLS_AT=${{ matrix.tls_at }} LOCAL_IMAGES=1 tests/media.sh
+      # How much room the test used: tells whether the cleanup above is still needed.
+      - if: always()
+        run: df -h / /mnt 2>/dev/null; docker system df
 
   secrets:
     runs-on: ubuntu-latest

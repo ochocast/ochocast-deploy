@@ -20,8 +20,8 @@
 # ingress.tls.terminatedUpstream instead of a certificate. The same checks run behind it.
 # Usage: tests/media.sh   (needs k3d, kubectl, helm, docker, curl, openssl, jq, espeak-ng; host port 443 free)
 #        LOCAL_IMAGES=1 tests/media.sh uses ochocast-{frontend,backend,sfu-controlplane,sfu,live-recorder,
-#        ffmpeg-worker,transcript}:local (tests/app-images.sh: the images published for an application
-#        commit, else built from it, as the CI does) instead of the chart's default images.
+#        ffmpeg-worker,transcript}:local (built from the application, as the CI does) instead of the
+#        published images.
 # Never touches your kubeconfig; the cluster is deleted on exit.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -437,7 +437,7 @@ else
 fi
 # The imported images exist only on the nodes: never pull them (the contract-<N> tag is pulled Always).
 [ -n "${LOCAL_IMAGES:-}" ] && set_+=(--set image.pullPolicy=IfNotPresent)
-helm_wait "$tmp/helm.log" install $rel charts/ochocast -n $ns "${set_[@]}" --wait --timeout 15m \
+helm install $rel charts/ochocast -n $ns "${set_[@]}" --wait --timeout 15m >"$tmp/helm.log" 2>&1 \
   && ok "helm install from an empty database: HTTPS (TLS ended by the $tls_at), transcoding, merging, montages, subtitles, live recording" \
   || { bad "helm install"; tail -5 "$tmp/helm.log"; exit 1; }
 helm test $rel -n $ns >/dev/null 2>&1 && ok "helm test" || bad "helm test"
@@ -467,16 +467,14 @@ record_live 1 && ok "first live recorded: one segment" || bad "first live: no se
 record_live 2 && ok "second live recorded: two segments" || bad "second live: no second segment"
 # Fails with the application's main of 2026-12-09: its merge worker passes -vsync, which FFmpeg 9
 # removed (docs/known-issues.md). Left failing until the application fixes it.
-merge_publish "Merged live" && merge_works=1
+merge_publish "Merged live"
 
 echo "[network policies, enforced by k3s]"
 helm upgrade $rel charts/ochocast -n $ns --reset-then-reuse-values --wait --timeout 5m \
   --set networkPolicy.enabled=true --set networkPolicy.ingressControllerNamespace=kube-system >/dev/null 2>&1 \
   && ok "every pod ready with policies on" || bad "a pod blocked by the policies"
 upload_transcoded "Media test with policies" && { check_subtitles; edit_render; }
-# A merge failing without policies fails the same way with them, after the same 4 minutes of retries.
-if [ -n "${merge_works:-}" ]; then merge_publish "Merged live with policies"
-else bad "merge with policies on not tried: the merge already fails without them"; fi
+merge_publish "Merged live with policies"
 
 echo
 [ "$fails" -eq 0 ] && echo "all media tests passed" || { echo "$fails media test(s) failed"; exit 1; }

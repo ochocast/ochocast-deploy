@@ -9,15 +9,12 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
   `ImagePullBackOff` until the install timed out. `tests/k3d.sh` and `tests/media.sh` now check that
   the node holds every imported image, and stop with k3d's output when it does not.
-- Faster end-to-end CI. `tests/app-images.sh` gives `chart-e2e` and `media-e2e` the images the
-  `images` workflow published for the application commit under test (a 20-30 s pull, the linux
-  manifest by digest), and builds in parallel only those not published yet, instead of building
-  them all every time (2-4 min). The `images` workflow's `e2e` job is now `e2e-k3d` and `e2e-media`,
-  running at once; `promote` needs both. `helm install` in `tests/k3d.sh` and `tests/media.sh` stops
-  as soon as a pod cannot start (crash loop, image not pulled for 3 minutes, container not created)
-  instead of waiting out its 15-minute timeout. Pull requests that touch neither the chart, Compose
-  nor these tests skip `media-e2e` and `live-e2e`. `tests/media.sh` no longer retries the merge with
-  network policies on when it already failed without them.
+- Faster end-to-end CI, the tests unchanged. `tests/app-images.sh` gives `chart-e2e` and
+  `media-e2e` the images the `images` workflow published for the application commit under test (a
+  20-30 s pull, the linux manifest by digest), and builds in parallel only those not published yet,
+  instead of building them all every time (2-4 min). In `media-e2e` the disk cleanup runs under the
+  job's setup and espeak-ng installs during the pulls. The `images` workflow's `e2e` job is now
+  `e2e-k3d` and `e2e-media`, running at once; `promote` needs both.
 
 ## 0.7.0
 
