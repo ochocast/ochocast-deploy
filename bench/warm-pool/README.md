@@ -44,50 +44,54 @@ issuer; every HPA of the tenant shows a current CPU value.
 
 ## Results
 
-2026-12-15, Apple M1 Pro with 16 GB, Docker Desktop (10 CPUs, 8 GB), one k3d node, application images
-`contract-1`. **The Mac was swapping hard (16 of 17 GB of swap in use, other apps open) and went to
-sleep several times**, so these are upper bounds, not what the design can do. `claim.sh` now flags a
-run during which the Mac slept and leaves it out of the CSV.
+### GitHub runner, 2026-12-16 (the reference numbers)
 
-Pool warm-up (`host-up.sh`, once): k3d 26 s, image import 80 s, chart 4 s, Argo CD 59 s, then a
-warm-up claim to pull the public images.
+[Run 49834395879](https://github.com/ochocast/ochocast-deploy/actions/runs/49834395879): `ubuntu-latest`
+(4 vCPU, 16 GB), one k3d node, images built from `ochocast/ochocast` `main`, load average below 2
+before each claim. Seconds from the start of each step.
 
-| Claim on an empty pool (vcluster started on the clock) | claim 1 | claim 10 | claim 20 |
-|---|---|---|---|
-| vcluster API answering | 101.9 | 78.4 | 152.3 |
-| Secrets and test S3 created | 103.9 | 79.5 | 154.7 |
-| Argo CD application created (ApplicationSet) | 105.7 | 80.7 | 156.4 |
-| site 200 through the host's Traefik | 122.6 | 95.0 | 183.4 |
-| Keycloak issuer served | 305.6 | 206.8 | 271.6 |
-| every HPA reading CPU | 240.2 | 210.3 | 287.9 |
-| Argo CD Synced and Healthy | 325.8 | 207.6 | 272.7 |
-| **ready** | **325.8 s** | **210.3 s** | **287.9 s** |
+**From nothing** (`cold.sh`): host cluster and registry 22.6, images imported 66.0, chart 67.3,
+Argo CD 94.1, then the first claim with every public image pulled: **263 s** in all
+(94 s of pool, 169 s of claim).
 
-Claim 20 ran with the pool's Keycloak image and a 2 CPU limit (below); claims 1 and 10 with the
-chart's. On a pool whose vcluster was already started (`pool-fill.sh`, claims 11 and 21), the Argo
-CD application existed **4.2 s and 6.3 s** after the claim started and the site answered at 21 s
-in claim 11; both runs then crossed a sleep of the Mac and did not finish within 15 minutes, so
-they have no ready time.
+| Claim | API | app created | site 200 | Keycloak issuer | Synced/Healthy | HPAs reading CPU | **ready** |
+|---|---|---|---|---|---|---|---|
+| 1, empty pool, images pulled | 40.8 | 42.5 | 48.9 | 81.4 | 112.4 | 165.6 | **165.6** |
+| 10, empty pool | 24.0 | 25.0 | 31.0 | 74.4 | 95.5 | 147.9 | **147.9** |
+| 12, empty pool | 26.1 | 27.2 | 33.5 | 76.0 | 96.7 | 149.8 | **149.8** |
+| 14, empty pool | 26.8 | 27.8 | 34.2 | 66.5 | 102.3 | 150.9 | **150.9** |
+| 11, vcluster pre-started | 0.3 | 1.2 | 8.5 | 40.6 | 70.2 | 123.7 | **123.7** |
+| 13, vcluster pre-started | 0.4 | 1.3 | 7.6 | 55.3 | 75.5 | 123.8 | **123.8** |
+| 15, vcluster pre-started | 0.4 | 1.3 | 6.3 | 39.6 | 70.4 | 124.2 | **124.2** |
 
-Where the time goes:
+Medians: **150 s** on an empty pool, **124 s** with the vcluster pre-started. Each claim ran alone,
+after the previous tenant was gone.
 
-- **The vcluster's start, 78 to 152 s.** Mostly its init container copying the Kubernetes binaries
-  out of their image (60 s in claim 1's events), then its API server and syncer. A deeper pool
-  (`pool-fill.sh`) takes all of it off the claim.
-- **Argo CD: about 2 s** from the cluster Secret to the Application, then the chart's objects.
-- **Keycloak's first start, 115 to 200 s after the application exists**, against about 13 s with
-  Compose on a quiet machine (`bench/README.md`): its schema on an empty database and the realm
-  import, here on a swapping machine with a 1 CPU limit. The chart's stock image also rebuilds
-  Keycloak at each start (about 10 s measured here); `keycloak/Dockerfile` bakes the chart's build
-  options in, which `start` then reuses.
-- **The HPAs read CPU** once metrics-server has scraped the new pods (15 to 60 s after they start).
+Where the time goes, pre-started:
 
-What a claim cannot avoid, with the tenant's data created at claim time: Keycloak's schema and realm
-import (about 13 s quiet) after PostgreSQL's init (about 3 s), so **about 20 to 30 s** with a
-pre-started vcluster, on a machine with room (estimate, not measured here). Below that, the tenant
-must be filled before it is claimed: the pool holds tenants already deployed, each with its own
-Secrets made when it was filled, and a claim only hands one over (its name, DNS, its admin
-password), seconds. The deploy then happens while the pool refills, at the speed measured above.
+- **Argo CD: 1 s** from the cluster Secret to the Application; the chart's objects, Deployments and
+  HPAs included, exist seconds later. The site answers through the host's Traefik at **6 to 9 s**.
+- **Keycloak's first start: 40 to 55 s** (its schema on an empty database and the realm import, after
+  PostgreSQL's init). It is the last pod to become ready, so Argo CD reports Healthy at 70 to 75 s.
+- **The HPAs show a CPU value at 124 s**, about 122 s after the application exists, in every claim,
+  pre-started or not. Not explained yet. One part is known: the backend's Deployment sets no
+  `replicas`, so it starts with 1 pod and its HPA (minimum 2) adds the second, which must start and be
+  sampled by metrics-server before the HPA shows a value. Per-HPA timestamps would tell the rest. The
+  autoscalers exist from the first seconds; this is when they first have a number to act on.
+- **The vcluster's start: 24 to 27 s** on an empty pool. A pool that keeps one started removes it.
+
+Below that, the tenant must be filled before it is claimed: the pool holds tenants already
+deployed, each with its own Secrets made when it was filled, and a claim only hands one over (its
+name, DNS, its admin password), seconds. The deploy then happens while the pool refills, at the
+times above. Not built here.
+
+### The Mac, 2026-12-15 (upper bounds)
+
+Apple M1 Pro with 16 GB, Docker Desktop (10 CPUs, 8 GB). The Mac swapped hard (16 of 17 GB of swap)
+and slept several times: empty-pool claims took 326, 210 and 288 s, and both pre-started claims
+crossed a sleep. `claim.sh` now flags a claim during which the Mac slept and leaves it out of the CSV.
+The pool's Keycloak image (`keycloak/Dockerfile`) comes from that run: the chart's stock image
+rebuilds Keycloak at each start, about 10 s.
 
 ## What made it work
 
@@ -106,11 +110,8 @@ password), seconds. The deploy then happens while the pool refills, at the speed
 
 ## Limits
 
-- Not shown: the 15 to 40 s target. Two things got in the way on this machine: memory (the Mac
-  swapped through every run) and sleep. Run it again on a machine with 16 GB free for Docker, or on
-  a cloud VM.
-- In both pre-started claims the backend's HPA still showed `<unknown>` when the run stopped (one
-  backend pod of the two it asks for). Not explained yet; the cold claims' HPAs all read CPU.
+- Not reached: 15 to 40 s to ready. With the tenant deployed at claim time, Keycloak's first start
+  and the HPAs' first CPU value set the floor (about 70 s and 124 s on the runner).
 - One machine. The tenants share its nodes: a tenant is isolated by its own API server, namespaces
   and network policies on the host, not by its own machines. Its pods with `hostNetwork` (SFU
   workers) share the node's ports with other tenants.
