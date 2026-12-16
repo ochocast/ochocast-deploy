@@ -7,7 +7,9 @@
 #          the tenant reads a current CPU value.
 # Usage: bench/warm-pool/claim.sh <n> [keep]   (tenant t<n>.ochocast.test; without "keep" it is released
 #        after timing; OUT=<file>.csv appends: n,mode,vcluster_api,secrets,app_created,synced_healthy,site,
-#        issuer,hpa,ready)
+#        issuer,hpa,ready). TRACE=1 also logs when each pod is ready, when the metrics API first
+#        lists it (tenant and host), and when each HPA is created, changes condition and first shows a
+#        value, then prints that timeline with the HPAs' conditions and events (slows the probe loop).
 # The tenant's Secrets get random values made here and never printed: acceptable only because the
 # tenant is thrown away (AGENTS.md, rule 4: a real environment's Secrets come from a person or an
 # in-cluster generator).
@@ -143,6 +145,20 @@ kubectl -n $ns get secret vc-$vc -o json | jq -c '{tlsClientConfig:{
   | jq ".metadata.labels={\"argocd.argoproj.io/secret-type\":\"cluster\",\"ochocast.io/pool-tenant\":\"true\"} | .metadata.annotations={\"ochocast.io/host\":\"$host\"}" \
   | kubectl apply -f - >/dev/null
 t_app= t_sync= t_site= t_iss= t_hpa=
+trace=$POOL_DIR/trace-$n.log; : >"$trace"; : >"$trace.seen"
+mark() { grep -qxF "$1" "$trace.seen" && return; echo "$1" >>"$trace.seen"; echo "$(el) $1" >>"$trace"; }
+trace_step() {
+  local hj p
+  hj=$(v -n ochocast get hpa -o json 2>/dev/null) || return
+  for p in $(echo "$hj" | jq -r '.items[] | .metadata.name as $h
+      | "hpa-created:\($h)", ((.status.conditions // [])[] | select(.type=="ScalingActive") | "hpa-ScalingActive=\(.status):\($h):\(.reason)"),
+        (select((.status.currentMetrics // [])[0].resource.current.averageUtilization != null) | "hpa-value:\($h)")'); do mark "$p"; done
+  for p in $(v -n ochocast get pods -o json 2>/dev/null | jq -r '.items[] | .metadata.name as $p
+      | "pod-created:\($p)", (select(any(.status.conditions[]?; .type=="Ready" and .status=="True")) | "pod-ready:\($p)")'); do mark "$p"; done
+  for p in $(v get --raw /apis/metrics.k8s.io/v1beta1/namespaces/ochocast/pods 2>/dev/null | jq -r '.items[].metadata.name'); do mark "metrics-tenant:$p"; done
+  for p in $(kubectl get --raw /apis/metrics.k8s.io/v1beta1/namespaces/$ns/pods 2>/dev/null | jq -r '.items[].metadata.name'); do mark "metrics-host:$p"; done
+  mark "backend-replicas:$(v -n ochocast get deploy -o json 2>/dev/null | jq -r '[.items[] | select(.metadata.name|endswith("backend")) | .spec.replicas] | .[0]')"
+}
 curl_() { curl -s --max-time 3 --resolve "$host:80:127.0.0.1" "$@"; }
 while :; do
   [ -z "$t_app" ] && kubectl -n argocd get application ochocast-$vc >/dev/null 2>&1 && t_app=$(el)
@@ -157,6 +173,7 @@ while :; do
     h=$(v -n ochocast get hpa -o json 2>/dev/null | jq '[.items[] | (.status.currentMetrics // [])[0].resource.current.averageUtilization != null] | (length > 0 and all)')
     [ "$h" = true ] && t_hpa=$(el)
   fi
+  [ -n "${TRACE:-}" ] && [ -n "$t_app" ] && trace_step
   [ -n "$t_sync" ] && [ -n "$t_site" ] && [ -n "$t_iss" ] && [ -n "$t_hpa" ] && break
   if python3 -c "import sys; sys.exit(0 if $(el) > $TIMEOUT else 1)"; then
     echo "TIMEOUT after $TIMEOUT s: app=$t_app synced=$t_sync site=$t_site issuer=$t_iss hpa=$t_hpa"
@@ -178,5 +195,18 @@ for l in sys.stdin:
 [ -n "$slept" ] && mode="$mode,SLEPT"
 echo "claim $n ($mode): vcluster API $t_api s | secrets+S3 $t_sec | app created $t_app | Synced/Healthy $t_sync | site $t_site | issuer $t_iss | HPAs reading $t_hpa | READY $ready s"
 v -n ochocast get hpa --no-headers 2>/dev/null | awk '{print "  hpa", $1, $3, $4, $5}'
+if [ -n "${TRACE:-}" ]; then
+  rel='(. | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) - $t0 | floor'
+  echo "  trace (s from the claim's start; application created at $t_app):"
+  sort -n "$trace" | sed 's/^/    /'
+  echo "  HPA conditions (s):"
+  v -n ochocast get hpa -o json | jq -r --argjson t0 "$t0" ".items[] | .metadata.name as \$h | .status.conditions[]
+    | \"    \\(.lastTransitionTime | $rel) \\(\$h) \\(.type)=\\(.status) \\(.reason): \\(.message)\""
+  echo "  HPA and scaling events (s):"
+  v -n ochocast get events -o json | jq -r --argjson t0 "$t0" ".items[]
+    | select(.involvedObject.kind==\"HorizontalPodAutoscaler\" or .reason==\"ScalingReplicaSet\")
+    | \"    \\((.lastTimestamp // .eventTime // .firstTimestamp) | $rel) \\(.involvedObject.kind)/\\(.involvedObject.name) \\(.reason) x\\(.count // 1): \\(.message)\"" | sort -n
+  echo "  host metrics-server: $(kubectl -n kube-system get deploy metrics-server -o jsonpath='{.spec.template.spec.containers[0].args}')"
+fi
 [ -n "$OUT" ] && [ -z "$slept" ] && echo "$n,$mode,$t_api,$t_sec,$t_app,$t_sync,$t_site,$t_iss,$t_hpa,$ready" >>"$OUT"
 exit 0
