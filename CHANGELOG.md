@@ -9,6 +9,9 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
   `ImagePullBackOff` until the install timed out. `tests/k3d.sh` and `tests/media.sh` now check that
   the node holds every imported image, and stop with k3d's output when it does not.
+- `tests/media.sh` waits for the server-side copy of a merged recording before publishing it, like
+  the frontend does. Publishing as soon as the upload opened failed in about 1 run in 10 with
+  400 "Invalid part number, size or manifest" (5 of 56 `media-e2e` jobs, `main` included).
 
 ## 0.7.0
 

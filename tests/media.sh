@@ -247,6 +247,20 @@ merge_publish() { # merge_publish <title>
   [ "$st" = ready ] && ok "merge worker joined the segments (merged recording ready)" \
     || { bad "merge ${st:-missing}: $(k exec statefulset/$rel-postgresql -- psql -U ochocast -d ochocast -Atc "select attempts, result->>'error' from recording_merge_job where \"recordingId\"='$merged'" 2>/dev/null | tail -c 1500)"; return 1; }
   up=$(api "recordings/$merged/upload" -X POST | jq -r '.id // empty')
+  # The recording is copied into the upload server side, in the background: like the frontend
+  # (completeCopiedUpload), wait until every part is stored with its ETag before completing.
+  # Completing earlier is refused with 400 "Invalid part number, size or manifest".
+  [ -n "$up" ] || { bad "publication of the merge: no upload opened"; return 1; }
+  for _ in $(seq 60); do
+    st=$(api "video-uploads/$up" | jq -r 'if .state != "uploading" then .state
+      elif ([.parts[] | select(.checksum)] | length) == ((.size + .partSize - 1) / .partSize | floor)
+      then "copied" else "copying" end' 2>/dev/null)
+    [ "$st" = copying ] || [ -z "$st" ] || break
+    sleep 2
+  done
+  [ "$st" = copied ] || [ "$st" = uploaded ] || [ "$st" = queued ] \
+    || { bad "copy of the merged recording into the upload: ${st:-no answer}"; return 1; }
+  renew_token
   resp=$(api "video-uploads/$up/complete" -F "title=$1" -F description=merge)
   vid=$(jq -r '.id // empty' <<<"$resp")
   [ -n "$up" ] && [ "$vid" = "$up" ] && ok "merged recording published as a video" || { bad "publication of the merge: $resp"; return 1; }
