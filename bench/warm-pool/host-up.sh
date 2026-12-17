@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Warms the pool: a k3d host cluster with what every tenant shares, done once, off the claim's clock.
-# - k3d (k3s: Traefik, local-path storage) and a local OCI registry for the chart, metrics-server from
-#   the chart install.sh pins;
+# - k3d (k3s: Traefik, local-path storage, metrics-server sampling every 10 s) and a local OCI registry
+#   for the chart;
 # - the application's images imported into the node (they are private on ghcr.io);
 # - Argo CD at the version infra/scaleway/platform/install.sh pins, with an ApplicationSet that gives
 #   every cluster labelled ochocast.io/pool-tenant=true its own copy of the chart;
@@ -17,7 +17,6 @@ mkdir -p "$POOL_DIR"
 export KUBECONFIG=$POOL_DIR/kubeconfig
 cluster=ochocast-pool registry=ochocast-pool-registry
 ARGOCD_VERSION=$(sed -n 's/^ARGOCD_VERSION=//p' "$repo/infra/scaleway/platform/install.sh")
-METRICS_SERVER_CHART=$(sed -n 's/^METRICS_SERVER_CHART=//p' "$repo/infra/scaleway/platform/install.sh")
 VCLUSTER_CHART=0.38.0
 app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$repo/charts/ochocast/Chart.yaml")
 chart_version=$(sed -n 's/^version: //p' "$repo/charts/ochocast/Chart.yaml")
@@ -25,10 +24,7 @@ now() { python3 -c 'import time;print(time.time())'; }
 t0=$(now)
 stage() { printf '%7.1f s  %s\n' "$(python3 -c "print($(now)-$t0)")" "$1"; }
 
-# k3s's own metrics-server is replaced by the chart install.sh pins (as on Scaleway), sampling every
-# 10 s instead of 15 s: an HPA shows a value sooner after a pod starts.
 k3d cluster create $cluster -p "80:80@loadbalancer" --registry-create "$registry:0.0.0.0:5055" --wait \
-  --k3s-arg "--disable=metrics-server@server:0" \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false >"$POOL_DIR/k3d.log" 2>&1
 k3d kubeconfig get $cluster >"$KUBECONFIG"
 stage "k3d cluster and registry"
@@ -65,9 +61,12 @@ prepull() {
   stage "public images pulled on the node"
 }
 argocd() {
-  helm upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
-    --version "$METRICS_SERVER_CHART" -n kube-system --set 'args={--kubelet-insecure-tls,--metric-resolution=10s}' \
-    >"$POOL_DIR/metrics-server.log" 2>&1
+  # k3s's metrics-server samples every 10 s instead of 15 s: an HPA shows a value sooner after a pod
+  # starts. (metrics-server chart 3.14.0 with the same setting crash-looped on k3d, run 50079238147.)
+  until kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; do sleep 1; done
+  kubectl -n kube-system get deploy metrics-server -o json \
+    | jq '.spec.template.spec.containers[0].args |= (map(select(startswith("--metric-resolution") | not)) + ["--metric-resolution=10s"])' \
+    | kubectl replace -f - >"$POOL_DIR/metrics-server.log" 2>&1
   kubectl create namespace argocd >/dev/null
   kubectl apply -n argocd --server-side \
     -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml" >/dev/null
@@ -78,7 +77,7 @@ argocd() {
   kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m >/dev/null
   kubectl -n argocd rollout status deploy/argocd-applicationset-controller --timeout=5m >/dev/null
   kubectl -n kube-system rollout status deploy/metrics-server --timeout=5m >/dev/null
-  stage "Argo CD $ARGOCD_VERSION, metrics-server $METRICS_SERVER_CHART"
+  stage "Argo CD $ARGOCD_VERSION, metrics-server every 10 s"
 }
 images & p1=$!
 argocd & p2=$!

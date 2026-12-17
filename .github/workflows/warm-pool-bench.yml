@@ -107,6 +107,11 @@ jobs:
           export KUBECONFIG=$POOL_DIR/kubeconfig
           kubectl get pods -A -o wide || true
           kubectl -n argocd get applications -o wide || true
+          # The last lines of every pod that is not running or done, and the pool's own logs.
+          kubectl get pods -A --no-headers 2>/dev/null | awk '$4!="Running" && $4!="Completed" {print $1, $2}' \
+            | while read -r ns pod; do echo "== $ns/$pod"; kubectl -n "$ns" logs "$pod" --all-containers --tail=15 --previous 2>/dev/null \
+                || kubectl -n "$ns" logs "$pod" --all-containers --tail=15 2>&1; done
+          for f in "$POOL_DIR"/*.log; do [ -s "$f" ] && { echo "== $f"; tail -15 "$f"; }; done
           free -g; df -h /
 
   summary:
