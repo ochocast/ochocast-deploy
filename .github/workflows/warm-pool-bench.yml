@@ -1,13 +1,13 @@
 name: warm-pool-bench
 
 # Times the warm-pool prototype (bench/warm-pool) on a GitHub runner: the platform from nothing
-# (cold.sh), then claims on that pool, alternating an empty pool and a pre-started virtual cluster
-# (run.sh). Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
+# (cold.sh), then claims on that pool, alternating an empty pool, a pre-started virtual cluster and a
+# tenant deployed ahead and handed over (run.sh). Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
 # gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3
 # Add -f trace=true for claim.sh's timeline of pods, metrics and HPAs (TRACE=1); it adds API calls to each claim.
 on:
   push:
-    branches: [perf/warm-pool-prototype]
+    branches: [perf/warm-pool-prototype, perf/warm-pool-handover]
     paths: [bench/warm-pool/**, .github/workflows/warm-pool-bench.yml]
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ on:
         description: Branch, tag or commit of ochocast/ochocast to build the images from
         default: main
       rounds:
-        description: Rounds of run.sh (each is one empty-pool claim and one pre-started claim)
+        description: "Rounds of run.sh (each: one empty-pool claim, one pre-started claim, one handover)"
         default: "3"
       trace:
         description: Log when each pod, metric and HPA value first appears (TRACE=1)
@@ -75,7 +75,7 @@ jobs:
       - name: Cold (from nothing)
         run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/cold.csv bench/warm-pool/cold.sh
       - name: Claims on the pool
-        run: OUT=$RUNNER_TEMP/claims.csv bench/warm-pool/run.sh ${{ inputs.rounds || '3' }} 10
+        run: OUT=$RUNNER_TEMP/claims.csv HANDOVER_OUT=$RUNNER_TEMP/handover.csv FILL_OUT=$RUNNER_TEMP/fill.csv bench/warm-pool/run.sh ${{ inputs.rounds || '3' }} 10
       - name: Results
         if: always()
         run: |
@@ -84,6 +84,10 @@ jobs:
             echo "host_up,first_claim,total"; cat "$RUNNER_TEMP/cold.csv" 2>/dev/null
             echo; echo "## Claims (s)"
             echo "n,mode,api,sec,app,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/claims.csv" 2>/dev/null
+            echo; echo "## Handovers of a tenant deployed ahead (s)"
+            echo "n,claimed,api,account,login,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/handover.csv" 2>/dev/null
+            echo; echo "## Fills (the deploy before a handover, as claim.sh on an empty pool, s)"
+            echo "n,mode,api,sec,app,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/fill.csv" 2>/dev/null
           } | sed 's/^\(.*,.*\)$/    \1/' >>"$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP"/*.csv 2>/dev/null || true
       - name: State on failure
