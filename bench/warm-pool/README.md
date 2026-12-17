@@ -13,6 +13,9 @@ ahead of time?
   server of its own, its pods scheduled on the host's nodes), the tenant's Secrets and test S3, then
   one cluster Secret in Argo CD. The ApplicationSet turns that Secret into an Application, and Argo
   CD installs the chart into the tenant.
+- **A filled tenant** (`tenant-fill.sh`, ahead of time) is a claim run before anyone asks; the
+  **hand-over** (`handover.sh`, timed) gives it out: takes a free one (safe if two hand-overs race),
+  creates the customer's account in its Keycloak, logs in with it, and checks every "ready" again.
 
 ```bash
 bench/warm-pool/host-up.sh            # the pool (k3d, Argo CD, images); then one warm-up claim:
@@ -24,7 +27,9 @@ k3d cluster delete ochocast-pool && docker rm -f ochocast-pool-registry   # remo
 
 On a GitHub runner (4 vCPU, 16 GB, free for this public repository), the workflow
 `.github/workflows/warm-pool-bench.yml` runs `cold.sh` then `run.sh` and writes the results to the run's
-summary: `gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3`. Add
+summary. A push to the branch runs it on three runners at once (one round each, their own pool
+names, results merged in one summary); by hand:
+`gh workflow run warm-pool-bench.yml --ref perf/warm-pool-handover -f runners=3 -f rounds=1`. Add
 `-f trace=true` (or `TRACE=1` for `claim.sh`) to log when each pod, metric and HPA value first
 appears; it adds API calls to every claim, so traced runs are not the reference numbers.
 
@@ -45,6 +50,33 @@ its public name through the host's Traefik; Keycloak serves the ochocast realm w
 issuer; every HPA of the tenant shows a current CPU value.
 
 ## Results
+
+### Hand-over of a filled tenant, three runners, 2026-12-17
+
+[Run 50085345254](https://github.com/ochocast/ochocast-deploy/actions/runs/50085345254): three
+`ubuntu-latest` runners at once, one pool each, one round each; HPAs evaluated every 5 s,
+metrics-server sampling every 10 s, the pool's parts set up in parallel.
+
+| | runner 1 | runner 2 | runner 3 | median | before (run 50013390612) |
+|---|---|---|---|---|---|
+| pool (`host-up.sh`) | 84.0 | 89.3 | 73.9 | **84** | 87 |
+| first claim, public images pulled (`cold.sh`) | 77.6 | 98.5 | 92.2 | 92 | 92 |
+| **from nothing to a ready tenant** (`cold.sh`) | 161.6 | 187.8 | 166.1 | **166** | 179 |
+| second claim, empty pool | 85.9 | 75.9 | 76.0 | **76** | 91 |
+| claim, vcluster pre-started | 49.7 | 49.5 | 66.9 | **50** | 78 |
+| fill (off the clock) | 70.6 | 77.7 | 79.0 | 78 | |
+| **hand-over** | **3.5** | **3.4** | **4.2** | **3.5** | |
+
+Hand-over in detail (runner 1): taken 0.1 s, tenant API 0.6, account created 2.6, login 2.7, Argo
+CD Synced/Healthy, site, issuer 2.8, HPAs reading 3.4, **ready 3.5 s**. The account (`kcadm.sh`
+starting a JVM in the Keycloak pod) is two thirds of it.
+
+What the 3.5 s is, and is not: the tenant was deployed before the request, so a customer waits
+3.5 s instead of 50 s for a pre-started claim, or about 166 s from nothing. That compares a
+hand-over with a deploy; it is not a faster deploy. **From nothing to the first usable tenant is
+about the same as before** (166 s median, 179 s in run 50013390612, within the runners' spread:
+runner 2 took 188 s), plus 3.5 s to hand it over. A pool kept filled ahead of demand moves the
+deploy off the customer's clock; it does not shorten it.
 
 ### GitHub runner, 2026-12-17 (the reference numbers)
 
@@ -125,6 +157,11 @@ rebuilds Keycloak at each start, about 10 s.
   needs them, and without them the bucket Job hangs.
 
 ## Limits
+
+- A filled tenant keeps the name it was filled with (`t<n>.ochocast.test`). A customer's own domain
+  would need Keycloak's hostname changed and Keycloak restarted (35 to 45 s), or a pool filled per
+  domain.
+- The pool holds filled tenants that cost what they run while nobody uses them.
 
 - Not reached: 15 to 40 s to ready. With the tenant deployed at claim time, Keycloak's first start
   (35 to 45 s on the runner) and the HPAs' first CPU value (64 to 79 s) set the floor.

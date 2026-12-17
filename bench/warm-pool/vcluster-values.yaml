@@ -6,8 +6,9 @@ controlPlane:
       controllerManager:
         # vcluster runs the HPA controller every 60 s (pkg/k8s/k8s.go); Kubernetes' default is 15 s.
         # At 60 s a new tenant's HPAs first act about a minute after they exist, and the backend's
-        # (one pod, minimum two) a minute after that.
-        extraArgs: ["--horizontal-pod-autoscaler-sync-period=15s"]
+        # (one pod, minimum two) a minute after that. 5 s here: with metrics every 10 s (host-up.sh),
+        # an HPA shows a value soon after its pods' first sample. Costs a few API calls per tenant.
+        extraArgs: ["--horizontal-pod-autoscaler-sync-period=5s"]
   statefulSet:
     # The open-source build (the default image carries the optional paid modules, turned off).
     image:

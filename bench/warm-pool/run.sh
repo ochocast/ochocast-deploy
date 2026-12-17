@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Alternates claims on an empty pool ("cold": the virtual cluster starts on the clock) and on a deeper
-# pool ("prestarted": pool-fill.sh started it before), one tenant at a time, so both see the same machine.
-# Usage: OUT=claims.csv bench/warm-pool/run.sh <rounds> [first n]
+# Alternates claims on an empty pool ("cold": the virtual cluster starts on the clock), on a deeper
+# pool ("prestarted": pool-fill.sh started it before) and on the deepest ("filled": tenant-fill.sh
+# deployed the whole tenant before, handover.sh hands it over), one tenant at a time, so all three see
+# the same machine.
+# Usage: OUT=claims.csv [HANDOVER_OUT=handover.csv FILL_OUT=fill.csv] bench/warm-pool/run.sh <rounds> [first n]
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 : "${POOL_DIR:=$here/.pool}"
@@ -14,4 +16,7 @@ for _ in $(seq "$rounds"); do
   "$here/pool-fill.sh" $n && sleep ${SETTLE:-30}
   echo "load: $(uptime | sed 's/.*averages*: //')"
   "$here/claim.sh" $n; settle $n; n=$((n+1))
+  "$here/tenant-fill.sh" $n && sleep ${SETTLE:-30}
+  echo "load: $(uptime | sed 's/.*averages*: //')"
+  OUT=${HANDOVER_OUT:-} "$here/handover.sh"; settle $n; n=$((n+1))
 done
