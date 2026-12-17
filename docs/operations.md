@@ -173,6 +173,29 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   afterwards: they only stop a worker the backend started.
 - With Argo CD, the worker's replica count changes between 0 and 1 outside Git: add
   `ignoreDifferences` for it (`infra/scaleway/gitops/applications.yaml` does).
+- Scale-to-zero of the FFmpeg workers (`transcoding.scaleToZero.enabled`, off by default, on in
+  the reference GitOps environments). The controller `<release>-ffmpeg-scaler`
+  (`files/ffmpeg-scaler.py`) reads each queue's depth every `pollSeconds` (15). A job waiting or
+  in flight starts its worker at `transcoding.<worker|merge|render>.replicas`. A queue empty for
+  `cooldownSeconds` in a row (600) stops it. A failed reading changes nothing. What to know:
+  - The first job after an idle period waits for a worker to start. Measured on Scaleway
+    (2026-12-17, Scaleway Queues, image already on the node): a 30 s upload was playable 42.9 s
+    after it finished, against 15 to 23 s with a worker running. About 12 s to notice the job
+    (`pollSeconds`), 3 s to start the pod, 9 s for the relay to start, then the job. A node
+    without the image adds its pull (136 MB). Lower `pollSeconds` for a quicker start.
+  - The chart no longer renders the workers' replicas: `helm upgrade` and Argo CD leave the
+    controller's count (Argo CD needs the `ignoreDifferences` of
+    `infra/scaleway/gitops/applications.yaml`). The first upgrade that turns it on sets each worker
+    to 1, and the controller stops the idle ones after the cooldown.
+  - Remaining race: if a relay takes a message between the controller's last reading and the
+    scale-down, its pod stops after 60 s and the job comes back after
+    `queue.visibilityTimeoutSeconds` (65 min), counting one attempt. The cooldown, which counts
+    jobs in flight, makes it rare. Not yet handled: a relay that gives its message back on SIGTERM.
+  - It uses the relays' queue key (`GetQueueAttributes`, allowed with Scaleway's receive
+    permission). It serves the queue depth metrics while no relay runs, so `OchocastJobsDeadLettered`
+    keeps working; `OchocastScalerCannotScale` reports a controller that cannot change the scale.
+    Scale a worker by hand meanwhile: `kubectl scale deploy/<release>-ffmpeg-transcode --replicas=1`
+    (the controller stops it again once its queue has been empty for the cooldown).
 - After restoring a database or moving data, rebuild the search index:
   `kubectl exec deploy/<release>-backend -- node dist/search/reindex.cli.js`.
 
@@ -316,7 +339,7 @@ adds these alerts:
 
 | Alert | Fires when |
 |---|---|
-| `OchocastComponentDown` (critical) | a Deployment or StatefulSet of the release has no ready pod for 5 minutes |
+| `OchocastComponentDown` (critical) | a Deployment or StatefulSet of the release that should run (desired replicas above 0) has no ready pod for 5 minutes; the transcription server, at 0 between batches, does not count |
 | `OchocastPodRestarting` | a pod restarts more than 3 times in 30 minutes |
 | `OchocastVolumeFilling` | a volume of the release is more than 85% full |
 | `OchocastBackupFailed` | a database backup job failed |
@@ -325,6 +348,7 @@ adds these alerts:
 | `OchocastJobsDeadLettered` | transcoding on: a transcode, merge or montage job reached its dead-letter queue (it failed `maxReceiveCount` times) |
 | `OchocastQueueRelayErrors` | transcoding on: a queue relay failed more than 3 receive or acknowledge calls in 15 minutes |
 | `OchocastQueueDepthUnknown` | transcoding on: the relays could not read the queue depths for 30 minutes |
+| `OchocastMetricsMissing` | with `metrics.serviceMonitor.enabled`: Prometheus collected nothing for 15 minutes from one of the chart's monitors (label `source`: `keycloak`, `sfu-controlplane` or `queue-relay`). Usually Prometheus does not select it, and the alerts built on it cannot fire |
 
 With transcoding, `metrics.serviceMonitor.enabled` also adds a PodMonitor for the queue relays
 (port `relay-metrics`, 9100): `ochocast_relay_messages_total{result=done|refused|retried}`,
@@ -337,5 +361,24 @@ them). After fixing the cause of an alert on dead-lettered jobs, empty the dead-
 backend sends the transcoding jobs again by itself (`transcoding.jobs`), organizers restart failed
 merges, and creators save a failed montage again.
 
-Route them to people in Alertmanager. Each pod also logs to stdout: ship them with your cluster's
-log collector (Loki, Elastic, your cloud's).
+Prometheus must select the chart's ServiceMonitors, PodMonitor and PrometheusRule. The platform's
+`infra/scaleway/platform/monitoring-values.yaml` makes it select every one, whatever its labels;
+with another kube-prometheus-stack, set the same `*SelectorNilUsesHelmValues: false` or give the
+labels your Prometheus selects in `metrics.serviceMonitor.labels`. `OchocastMetricsMissing` fires
+when a monitor yields nothing.
+
+Alerts must reach a person. `infra/scaleway/platform/install.sh` with `MONITORING=1` asks for
+`ALERT_SLACK_WEBHOOK_URL` (an incoming webhook in the Slack format: Slack, Mattermost, Rocket.Chat,
+Discord's `.../slack` URL), and refuses to install without it unless `ALERT_ROUTING=none`. Every
+alert goes there, then its resolution. Set `ALERT_HEARTBEAT_URL` too: a dead man's switch
+(Healthchecks.io, Cronitor...) that Alertmanager calls every 5 minutes with the always-firing
+`Watchdog` alert, and that warns you on its own when the calls stop, so a dead Prometheus or
+Alertmanager does not go unnoticed. Configure that check for a ping every 5 minutes with 10 minutes
+of grace. Both URLs live in the Secret `monitoring/alertmanager-receivers` (keys `slack-webhook-url`,
+`heartbeat-url`), which Alertmanager reads at each send: to change one, run `install.sh` again or
+edit the Secret. For e-mail, PagerDuty or another receiver, add it to the values that
+`platform/alerting-values.sh` prints. Check delivery after any change with the test alert that
+`install.sh` prints at the end.
+
+Each pod also logs to stdout: ship them with your cluster's log collector (Loki, Elastic, your
+cloud's).

@@ -16,7 +16,18 @@
         "registry": { "type": "string" },
         "tag": { "type": "string" },
         "pullPolicy": { "enum": ["", "Always", "IfNotPresent", "Never"] },
-        "pullSecrets": { "type": "array" }
+        "pullSecrets": { "type": "array" },
+        "digests": {
+          "type": "object",
+          "propertyNames": { "enum": ["ochocast-frontend", "ochocast-backend", "sfu-controlplane", "sfu", "live-recorder", "ffmpeg-worker", "transcript"] },
+          "additionalProperties": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "channel": { "enum": ["dev", "staging", "production"] }
       }
     },
     "frontend": {

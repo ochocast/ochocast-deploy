@@ -233,8 +233,14 @@ out=$(helm template t . -f examples/values-scaleway.yaml --set transcoding.queue
 [ "$(grep -A1 'name: DEAD_LETTER_QUEUE_URL' <<<"$out" | grep -c 'value: "https://sqs.example.org/p/transcode-dead"')" = 1 ] \
   && ok "external dead-letter queue watched when its URL is given" || bad "transcodeDeadLetterQueueUrl ignored"
 
+# The value files Argo CD gives an environment (applications.yaml), in its order.
+envfiles() { # envfiles <staging|production>
+  local app
+  app=$(awk -v n="name: ochocast-$1" 'BEGIN{RS="\n---\n"} $0 ~ "\n  " n "\n"' ../../infra/scaleway/gitops/applications.yaml)
+  sed -n 's|^        - \.\./\.\./\(infra/scaleway/gitops/environments/.*\.yaml\)$|-f ../../\1|p' <<<"$app"
+}
 for e in staging production; do
-  out=$(helm template t . -f ../../infra/scaleway/gitops/environments/$e/values.yaml 2>&1) \
+  out=$(helm template t . $(envfiles $e) 2>&1) \
     && ! grep -q 'helm.sh/resource-policy: keep' <<<"$out" \
     && ok "$e GitOps values render with no generated Secret (Argo CD)" || bad "$e GitOps values"
 done
@@ -306,10 +312,10 @@ echo "[reference GitOps environments: every feature, Argo CD's names]"
 gitops=../../infra/scaleway/gitops
 for e in staging production; do
   r=ochocast-$e
-  out=$(helm template $r . -n $e -f $gitops/environments/$e/values.yaml 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
+  out=$(helm template $r . -n $e $(envfiles $e) 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
   grep -q '^kind: Secret$' <<<"$out" && bad "$e renders a Secret (Argo CD would change it on every sync)" || ok "$e renders no Secret: all come from ./sealed"
   missing=""
-  for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript-control; do
+  for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript-control ffmpeg-scaler; do
     [ -n "$(workload "$out" Deployment $r-$w)" ] || missing="$missing $w"
   done
   [ -n "$(workload "$out" StatefulSet $r-transcript)" ] || missing="$missing transcript"
@@ -323,8 +329,8 @@ for e in staging production; do
     && grep -A1 'name: TRANSCRIPTION_ENABLED' <<<"$be" | grep -q 'value: "true"' \
     && ok "$e backend queues uploads, merges and montages in its own queues and runs the subtitle batch" || bad "$e backend transcoding settings"
   grep -A3 'name: TRANSCODING_QUEUE_ACCESS_KEY' <<<"$be" | grep -q 'name: ochocast-queue$' \
-    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 3 ] \
-    && ok "$e backend sends with its key, the three relays receive with theirs" || bad "$e queue keys"
+    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 4 ] \
+    && ok "$e backend sends with its key, the three relays and the scaler receive with theirs" || bad "$e queue keys"
   n=0; for w in "Deployment ffmpeg-transcode" "Deployment ffmpeg-merge" "Deployment ffmpeg-render" "StatefulSet transcript"; do
     set -- $w
     grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" $1 $r-$2)" && n=$((n+1))
@@ -337,6 +343,17 @@ for e in staging production; do
   [ -n "$ign" ] && grep -q '^  replicas: 0$' <<<"$(workload "$out" StatefulSet "$ign")" \
     && grep -q "kind: StatefulSet" <<<"$app" \
     && ok "$e ignoreDifferences targets the rendered subtitle worker ($ign)" || bad "$e ignoreDifferences name '$ign' is not a rendered StatefulSet"
+  # The scaled FFmpeg workers: rendered without replicas (helm and Argo CD leave the scaler's count),
+  # each one in ignoreDifferences, and none other than the scaler's own Role names.
+  n=0; for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render; do
+    d=$(workload "$out" Deployment $r-$w)
+    ! grep -q '^  replicas:' <<<"$d" && grep -q "^      name: $r-$w$" <<<"$app" && n=$((n+1))
+  done
+  role=$(awk 'BEGIN{RS="\n---\n"} /\nkind: Role\n/ && /ffmpeg-scaler/' <<<"$out")
+  [ "$n" = 3 ] && grep -q "resourceNames: \[\"$r-ffmpeg-transcode\",\"$r-ffmpeg-merge\",\"$r-ffmpeg-render\"\]" <<<"$role" \
+    && grep -q 'resources: \[deployments/scale\]' <<<"$role" \
+    && ok "$e FFmpeg workers scaled to zero: no rendered replicas, ignored by Argo CD, scaler limited to their scale" \
+    || bad "$e FFmpeg scale-to-zero: $n of 3 workers unrendered and ignored, or the scaler's Role is wider"
   cert=$gitops/environments/$e/sealed/internal-tls.yaml
   grep -q "secretName: $(sed -n 's/^  existingSecret: \(.*\)  #.*$/\1/p' <<<"$(sed -n '/^internalTLS:/,/^[a-z]/p' $gitops/environments/$e/values.yaml)")$" $cert \
     && ok "$e internal certificate written to internalTLS.existingSecret" || bad "$e internal certificate Secret name"
@@ -352,6 +369,48 @@ out=$(helm template t . -f examples/values-scaleway.yaml --set transcoding.queue
 out=$(helm template t . -f examples/values-scaleway.yaml --set nodeSelector.pool=x --set transcoding.merge.nodeSelector.pool=media)
 grep -q 'pool: media' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-merge)" && grep -q 'pool: x' <<<"$(workload "$out" Deployment t-ochocast-ffmpeg-transcode)" \
   && ok "each FFmpeg worker can run on its own nodes, else on the chart's" || bad "transcoding nodeSelector"
+
+echo "[release channels]"
+images="ochocast-frontend ochocast-backend sfu-controlplane sfu live-recorder ffmpeg-worker transcript"
+[ "$(envfiles production | tail -1)" = "-f ../../infra/scaleway/gitops/environments/production/release.yaml" ] \
+  && ok "Argo CD renders production with release.yaml last" || bad "production Application lacks release.yaml as its last value file"
+out=$(helm template ochocast-production . -n production $(envfiles production))
+app=$(grep -E '^ +image: ' <<<"$out" | grep -E "/($(tr ' ' '|' <<<"$images"))[:@]")
+[ -n "$app" ] && ! grep -v '@sha256:[0-9a-f]\{64\}"$' <<<"$app" | grep -q . \
+  && ok "production pulls every application image by digest ($(wc -l <<<"$app" | tr -d ' ') containers)" || bad "production pulls an application image by tag: $(grep -v '@sha256:' <<<"$app" | head -1)"
+policies=$(grep 'imagePullPolicy:' <<<"$out" | tr -d ' "' | sort -u)
+[ "$policies" = "imagePullPolicy:IfNotPresent" ] && ok "production never re-pulls (IfNotPresent only)" || bad "production pull policies: $policies"
+tags=$(grep -A1 -E 'name: SFU_(RECORDER_)?IMAGE_TAG$' <<<"$out" | sed -n 's/.*value: //p' | sort -u)
+[ "$tags" = "\"$(sed -n 's/^  tag: //p' ../../infra/scaleway/gitops/environments/production/release.yaml)\"" ] \
+  && ok "SFU worker VMs pull the release's build ($tags)" || bad "SFU worker VMs pull: $tags"
+helm template t . -f ../../infra/scaleway/gitops/environments/production/values.yaml >/dev/null 2>&1 \
+  && bad "production renders without its release file" || ok "production refuses to render without release.yaml"
+out=$(helm template ochocast-staging . -n staging $(envfiles staging))
+grep -E '^ +image: ' <<<"$out" | grep -q '/ochocast-backend:contract-[0-9]*"$' && ! grep -q '@sha256:[0-9a-f]\{64\}"$' <<<"$(grep -E "/($(tr ' ' '|' <<<"$images"))@" <<<"$out")" \
+  && ok "staging follows contract-<N>" || bad "staging does not follow contract-<N>"
+# promote-stable.yml's script, against a fake registry: its file is what the production check accepts.
+d=$(mktemp -d); mkdir "$d/bin"
+cat > "$d/bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+ref=$4; name=${ref##*/}; name=${name%%:*}
+[ "$name" = transcript ] && [ -n "${NO_TRANSCRIPT:-}" ] && exit 1
+printf '{"digest":"sha256:%s"}\n' "$(printf %s "$name" | sha256sum 2>/dev/null | cut -c1-64 || printf %s "$name" | shasum -a 256 | cut -c1-64)"
+FAKE
+chmod +x "$d/bin/docker"
+cp ../../infra/scaleway/gitops/environments/production/release.yaml "$d/release.yaml"
+table=$(PATH="$d/bin:$PATH" ../../.github/scripts/promote-stable.sh sha-0123456789ab ghcr.io/x "$d/release.yaml") \
+  && [ "$(grep -c '^    [a-z-]*: sha256:[0-9a-f]\{64\}$' "$d/release.yaml")" = 7 ] \
+  && grep -q '^  tag: sha-0123456789ab$' "$d/release.yaml" \
+  && grep -q "| ochocast-backend | \`$(sed -n 's/^    ochocast-backend: //p' ../../infra/scaleway/gitops/environments/production/release.yaml)\` |" <<<"$table" \
+  && out=$(helm template t . -f ../../infra/scaleway/gitops/environments/production/values.yaml -f "$d/release.yaml") \
+  && grep -q '/ochocast-backend@sha256:' <<<"$out" \
+  && ok "promote-stable.sh writes a release file production accepts, with the previous digests for rollback" || bad "promote-stable.sh output"
+cp "$d/release.yaml" "$d/before.yaml"
+NO_TRANSCRIPT=1 PATH="$d/bin:$PATH" ../../.github/scripts/promote-stable.sh sha-0123456789ac ghcr.io/x "$d/release.yaml" >/dev/null 2>&1 \
+  && bad "promote-stable.sh accepted a build missing an image" || { cmp -s "$d/release.yaml" "$d/before.yaml" && ok "promote-stable.sh refuses an incomplete build and leaves the release file alone" || bad "incomplete build changed the release file"; }
+PATH="$d/bin:$PATH" ../../.github/scripts/promote-stable.sh contract-1 ghcr.io/x "$d/release.yaml" >/dev/null 2>&1 \
+  && bad "promote-stable.sh accepted contract-1" || ok "promote-stable.sh refuses a moving tag"
+rm -rf "$d"
 
 echo "[transcoding and transcription]"
 # The values AGENTS.md (section 5) tells an agent to add turn both on, and render.
@@ -479,8 +538,21 @@ refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (39000 s)" -f e
 refuse "must be at least transcoding.jobs.leaseSeconds + 60" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=3900
 refuse "leaseSeconds must be at least 3330" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=600
 refuse "mergeMaxAttempts must be at most the queue's maxReceiveCount (5)" -f examples/values-onprem.yaml --set transcoding.jobs.mergeMaxAttempts=8
+refuse "transcoding.render.replicas must be 1 or more with transcoding.scaleToZero.enabled" -f examples/values-onprem.yaml --set transcoding.scaleToZero.enabled=true --set transcoding.render.replicas=0
+refuse "cooldownSeconds must be at least 120" -f examples/values-onprem.yaml --set transcoding.scaleToZero.enabled=true --set transcoding.scaleToZero.cooldownSeconds=60
 refuse "transcription.enabled needs transcoding.enabled" -f examples/values-onprem.yaml --set transcoding.enabled=false
 refuse "needs an https objectStorage.endpoint" -f examples/values-onprem.yaml --set objectStorage.endpoint=http://s3.example.org
+pins=(--set image.tag=sha-0123456789ab); for i in $images; do pins+=(--set image.digests.$i=sha256:$(printf '%064d' 0)); done
+helm template t . -f examples/values-minimal.yaml --set release.channel=production "${pins[@]}" >/dev/null 2>&1 \
+  && ok "release.channel=production renders with a build and seven digests" || bad "production channel refuses a pinned release"
+refuse "needs image.tag set to the release's build" --set release.channel=production
+refuse "needs image.tag set to the release's build" --set release.channel=production "${pins[@]}" --set image.tag=contract-2
+refuse "image.digests.transcript is missing" --set release.channel=production "${pins[@]:0:14}"
+refuse "refuses sfu.scaleway.workerImage.tag=\"contract-1\"" --set release.channel=production "${pins[@]}" --set sfu.scaleway.workerImage.tag=contract-1
+refuse "refuses recorder.image.tag=\"contract-1\"" --set release.channel=production "${pins[@]}" --set recorder.image.tag=contract-1
+refuse "does not match pattern"        --set image.digests.sfu=sha256:abc
+refuse "value must be one of"          --set image.digests.redis=sha256:$(printf '%064d' 0)
+refuse "value must be one of"          --set release.channel=prod
 
 echo
 [ "$fails" -eq 0 ] && echo "all chart tests passed" || { echo "$fails chart test(s) failed"; exit 1; }

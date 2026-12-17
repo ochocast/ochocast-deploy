@@ -70,10 +70,10 @@ to `backend.hcl`, and run every `tofu init` below as
    IP of whichever node runs them, so every node address is allowed. Re-apply after adding or
    replacing nodes.
 6. **Platform.** From the repository root: `ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml CSI_SCW_ACCESS_KEY=...
-   CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 infra/scaleway/platform/install.sh` (the CSI key: an
-   IAM application with the Instances and Block Storage permission sets on the cluster's project).
-   Back up the Sealed Secrets key as it prints. Route the alerts: Alertmanager's receivers in
-   `platform/monitoring-values.yaml`.
+   CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 ALERT_SLACK_WEBHOOK_URL=... ALERT_HEARTBEAT_URL=...
+   infra/scaleway/platform/install.sh` (the CSI key: an IAM application with the Instances and Block
+   Storage permission sets on the cluster's project; the alert URLs: docs/operations.md, Monitoring).
+   Back up the Sealed Secrets key as it prints, and send the test alert it prints.
 7. **Keycloak.** Nothing to install: the chart runs one Keycloak per environment
    (`oidc.mode: bundled`, its own users), on `<host>/auth`, with the realm imported. Its client
    secret and its `admin` password come from two Secrets you seal in step 8
@@ -128,7 +128,9 @@ to `backend.hcl`, and run every `tofu init` below as
    `kubectl -n <env> get secret ochocast-keycloak -o jsonpath='{.data.adminPassword}' | base64 -d`.
 9. **Applications.** Fill `gitops/environments/<env>/values.yaml` from the outputs (`host`,
    `db_host`, bucket names, `queues` `chart_values`, `worker_security_group_id`, `sfu.scaleway.host`),
-   replace `REPO_URL` in `gitops/applications.yaml` with your private copy of this repository, commit
+   replace `REPO_URL` in `gitops/applications.yaml` with your private copy of this repository
+   (`environments/production/release.yaml` names a tested build of the public images: keep it, or
+   dispatch `promote-stable.yml` in your copy to release your own), commit
    the values and the `sealed/` files, create its `production` branch from `main`, protect both
    branches, give Argo CD a read-only deploy key on it, then `kubectl apply -f infra/scaleway/gitops/applications.yaml`.
 10. **DNS.** With `dns_zone` and `dns_names` in `cluster/`, the records exist already. Otherwise
@@ -189,9 +191,12 @@ time if so.
 **Deploying a new version.** The application moves on its own: `.github/workflows/images.yml`
 publishes every commit of its `main` as `sha-<commit>` and, once it passes this template's tests,
 moves `contract-<N>` (the chart's default) to it. Staging follows `contract-<N>`: restart its
-Deployments to take the newest build (`docs/versions.md`). Once staging is checked, write the
-`sha-<commit>` tag it runs into `production/values.yaml` on `main`, then open a pull request from
-`main` to `production`: its merge is what Argo CD deploys to production. A new contract (an
+Deployments to take the newest build (`docs/versions.md`). Production runs only the build in
+`production/release.yaml`: once staging is checked, dispatch `.github/workflows/promote-stable.yml`
+with the `sha-<commit>` tag staging runs. It opens a pull request to `main` writing that build and its
+seven image digests; merge it, then open a pull request from `main` to `production`: its merge is
+what Argo CD deploys to production. Roll back by reverting the release pull request
+(`docs/versions.md`, "Release channels"). A new contract (an
 infrastructure change) comes as a new chart version on `main` and reaches production the same way.
 Chart changes follow the same path, so production never runs a chart staging has not run.
 

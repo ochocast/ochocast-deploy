@@ -60,9 +60,11 @@ variable "turn_username" {
 }
 
 variable "turn_instance_type" {
-  description = "TURN is network-bound; the smallest type is enough to start."
+  # Not STARDUST1-S: often out of stock in fr-par-1 and limited to one per project by default quota, so
+  # a second environment (staging + production) fails to apply.
+  description = "TURN is network-bound; a small type is enough to start."
   type        = string
-  default     = "STARDUST1-S"
+  default     = "DEV1-S"
 }
 
 variable "turn_admin_cidrs" {

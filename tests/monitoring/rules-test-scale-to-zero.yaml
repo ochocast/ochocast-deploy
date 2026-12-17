@@ -1,0 +1,67 @@
+# promtool unit tests for the chart's PrometheusRule with transcoding.scaleToZero, rendered by
+# tests/monitoring.sh as release "t" in namespace "default". All three workers are at 0, so no relay
+# runs: the scaler's metrics must keep the queue alerts working, and missing ones must still alert.
+rule_files: [rules-scale-to-zero.yaml]
+evaluation_interval: 1m
+tests:
+  # Workers at 0 on purpose: no component down, no missing metrics; a failed job in a dead-letter
+  # queue still alerts, from the scaler's reading.
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="default", job="t-ochocast-keycloak", pod="t-ochocast-keycloak-0"}'
+        values: '1x20'
+      - series: 'up{namespace="default", job="t-ochocast-sfu-controlplane", pod="t-ochocast-sfu-controlplane-0"}'
+        values: '1x20'
+      - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="t-ochocast-ffmpeg-merge"}'
+        values: '0x20'
+      - series: 'kube_deployment_spec_replicas{namespace="default", deployment="t-ochocast-ffmpeg-merge"}'
+        values: '0x20'
+      - series: 'ochocast_queue_up{namespace="default", pod="t-ochocast-ffmpeg-scaler-6d4f9-x2b7q", queue="merge"}'
+        values: '1x20'
+      - series: 'ochocast_queue_messages{namespace="default", pod="t-ochocast-ffmpeg-scaler-6d4f9-x2b7q", queue="merge", kind="dead_letter"}'
+        values: '1x20'
+      - series: 'ochocast_scaler_errors_total{namespace="default", pod="t-ochocast-ffmpeg-scaler-6d4f9-x2b7q", stage="kubernetes"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: OchocastComponentDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: OchocastMetricsMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: OchocastScalerCannotScale
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: OchocastJobsDeadLettered
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: merge }
+            exp_annotations:
+              summary: "Ochocast merge jobs failed for good (1 in the dead-letter queue)"
+              description: "Jobs were given to the workers maxReceiveCount times without success. Read the worker and relay logs (kubectl -n default logs deploy/t-ochocast-ffmpeg-transcode --all-containers), fix the cause, then empty the dead-letter queue: the backend sends the transcoding jobs again itself (docs/operations.md)."
+
+  # No scaler metrics (its monitor not selected, or the scaler down): missing metrics alert, named
+  # after the scaler. A scaler whose Kubernetes calls keep failing alerts too.
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="default", job="t-ochocast-keycloak", pod="t-ochocast-keycloak-0"}'
+        values: '1x20'
+      - series: 'up{namespace="default", job="t-ochocast-sfu-controlplane", pod="t-ochocast-sfu-controlplane-0"}'
+        values: '1x20'
+      - series: 'ochocast_scaler_errors_total{namespace="default", pod="t-ochocast-ffmpeg-scaler-6d4f9-x2b7q", stage="kubernetes"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: OchocastMetricsMissing
+        exp_alerts:
+          - exp_labels: { severity: warning, source: ffmpeg-scaler, namespace: default }
+            exp_annotations:
+              summary: "Prometheus collects no ffmpeg-scaler metrics from Ochocast default"
+              description: "Its ServiceMonitor or PodMonitor exists but yields no target, so the alerts that use it cannot fire. Check that Prometheus selects it (kube-prometheus-stack: *SelectorNilUsesHelmValues false, or metrics.serviceMonitor.labels), and the targets page of Prometheus."
+      - eval_time: 16m
+        alertname: OchocastScalerCannotScale
+        exp_alerts:
+          - exp_labels: { severity: warning, pod: t-ochocast-ffmpeg-scaler-6d4f9-x2b7q }
+            exp_annotations:
+              summary: "The Ochocast FFmpeg scaler cannot change the workers' scale"
+              description: "More than 3 failed Kubernetes API calls in 15 minutes: jobs may wait with no worker. Check its Role (deployments/scale) and kubectl -n default logs deploy/t-ochocast-ffmpeg-scaler; scale a worker by hand meanwhile."
