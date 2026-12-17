@@ -4,42 +4,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
-- `infra/scaleway`, first run on real Scaleway (Talos v1.11.5, Kubernetes 1.34.0). Fixed:
-  - **Flannel used the nodes' public IPs for VXLAN**, which the security groups drop: pods on
-    different nodes could not reach each other, DNS included, so the CSI driver could not reach the
-    Scaleway API and no volume was created. `cluster/` now passes Flannel
-    `--iface-can-reach=<first address of private_network_cidr>`, so the overlay uses the private
-    network. **Existing clusters**: re-applying the Talos config does not update Flannel's manifest;
-    add the same argument to the `kube-flannel` DaemonSet in `kube-system`.
-  - Talos enforces Pod Security "baseline": Traefik (`hostNetwork`) was refused. `platform/install.sh`
-    labels `traefik`, `scaleway-csi` and `monitoring` privileged before installing; other namespaces
-    stay at baseline.
-  - The Sealed Secrets Helm repository moved to `https://bitnami.github.io/sealed-secrets` (the old
-    URL returns 404). Same chart version.
-  - node-exporter and Traefik's metrics both bound port 9100 on the host: node-exporter now listens on
-    9101.
-  - Grafana's volume attaches to one node at a time, so a rolling update waited forever:
-    `deploymentStrategy: Recreate`. On an existing install, Helm's server-side apply refuses that
-    change; patch the Deployment once with
-    `{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`.
-  - **etcd advertised the nodes' public IPs for peer traffic**, which the security groups drop: the
-    second control plane stayed a learner, the third never joined, and **etcd ran on a single member**
-    (losing that node lost the cluster). `cluster/` now sets `cluster.etcd.advertisedSubnets` to
-    `private_network_cidr`. **Existing clusters**: the setting applies without a reboot, but members
-    that already joined keep their old peer URL; reset each control plane's EPHEMERAL one at a time
-    (`talosctl reset --system-labels-to-wipe EPHEMERAL --reboot`), the bootstrap node last and only
-    once etcd has three voters.
-  - **The extra block volumes were never used**: Talos kept EPHEMERAL (`/var`: images, pod data,
-    etcd) on the 10 GB system disk, about 5 GB usable per node, and pods were evicted under disk
-    pressure. `cluster/` adds a `VolumeConfig` per node that puts EPHEMERAL on its extra volume,
-    selected by its Scaleway volume ID (`/dev/disk/by-id/scsi-0SCW_sbs_volume-<id>`) so it cannot
-    pick a volume the CSI driver attached. **Existing clusters**: takes effect when EPHEMERAL is
-    reset (same procedure as above, workers included).
-  - Servers ignore changes to `additional_volume_ids`: the CSI driver attaches PersistentVolumes to
-    them, and the next apply would have detached Prometheus' and Grafana's volumes.
-  - `sfu-support`: the TURN server defaults to `DEV1-S`. `STARDUST1-S` is often out of stock in
-    fr-par-1 and limited to one per project by default, so staging and production could not both apply.
-
+- `compose-e2e`, `media-compose-e2e`, `live-e2e` and `chart-e2e` get a `timeout-minutes` (20, 15,
+  15, 30), about three times their usual length, like `media-e2e` (45). A hung job held its run and
+  its runner for GitHub's 6 h default: on 2026-12-15 `compose-e2e` hung in `tests/compose.sh` for
+  over 25 min. `chart-e2e`'s 30 covers building its images; the tests are unchanged.
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
