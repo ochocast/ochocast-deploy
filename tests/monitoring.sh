@@ -37,6 +37,8 @@ prom_image=$(grep -o 'quay.io/prometheus/prometheus:v[0-9.]*' "$tmp/kps.yaml" | 
 am_image=$(grep -o 'quay.io/prometheus/alertmanager:v[0-9.]*' "$tmp/kps.yaml" | head -1)
 [ -n "$prom_image" ] && [ -n "$am_image" ] || { bad "Prometheus and Alertmanager images not found in the render"; exit 1; }
 
+# mktemp -d is mode 700 and the Prometheus image runs as nobody: on Linux it could not read the files.
+chmod -R a+rX "$tmp"
 if docker run --rm -v "$tmp:/w" -w /w --entrypoint promtool "$prom_image" check rules rules.yaml >"$tmp/check.log" 2>&1; then
   ok "rules valid ($(grep -c '  - alert: ' "$tmp/rules.yaml") alerts)"
 else bad "promtool check rules"; cat "$tmp/check.log"; fi
