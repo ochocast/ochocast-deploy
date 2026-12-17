@@ -31,11 +31,19 @@ ARGOCD_VERSION=v3.2.6
 
 helm repo add traefik https://traefik.github.io/charts >/dev/null
 helm repo add jetstack https://charts.jetstack.io >/dev/null
-helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets >/dev/null
+helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets >/dev/null
 helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null
 helm repo add scaleway https://helm.scw.cloud/ >/dev/null
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
 helm repo update >/dev/null
+
+# Talos enforces Pod Security "baseline" in every namespace. These three need host access: Traefik
+# (hostNetwork, ports 80/443), the CSI node plugin (privileged, mounts volumes) and node-exporter
+# (host network and PID). Everything else stays at baseline.
+for ns in traefik scaleway-csi monitoring; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl label namespace "$ns" pod-security.kubernetes.io/enforce=privileged --overwrite >/dev/null
+done
 
 # No cloud load balancer: Traefik listens on 80/443 of every node (hostNetwork), and redirects
 # HTTP to HTTPS (Let's Encrypt follows the redirect for its HTTP-01 checks).

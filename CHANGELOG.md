@@ -25,6 +25,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   - `tests/monitoring.sh` (CI `chart` job): promtool unit tests of the rules, the Prometheus
     selectors of the platform values, and delivery through a real Alertmanager to fake receivers.
 
+- `compose-e2e`, `media-compose-e2e`, `live-e2e` and `chart-e2e` get a `timeout-minutes` (20, 15,
+  15, 30), about three times their usual length, like `media-e2e` (45). A hung job held its run and
+  its runner for GitHub's 6 h default: on 2026-12-15 `compose-e2e` hung in `tests/compose.sh` for
+  over 25 min. `chart-e2e`'s 30 covers building its images; the tests are unchanged.
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
