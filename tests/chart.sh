@@ -309,7 +309,7 @@ for e in staging production; do
   out=$(helm template $r . -n $e -f $gitops/environments/$e/values.yaml 2>&1) || { bad "$e does not render: $(tail -1 <<<"$out")"; continue; }
   grep -q '^kind: Secret$' <<<"$out" && bad "$e renders a Secret (Argo CD would change it on every sync)" || ok "$e renders no Secret: all come from ./sealed"
   missing=""
-  for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript-control; do
+  for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render transcript-control ffmpeg-scaler; do
     [ -n "$(workload "$out" Deployment $r-$w)" ] || missing="$missing $w"
   done
   [ -n "$(workload "$out" StatefulSet $r-transcript)" ] || missing="$missing transcript"
@@ -323,8 +323,8 @@ for e in staging production; do
     && grep -A1 'name: TRANSCRIPTION_ENABLED' <<<"$be" | grep -q 'value: "true"' \
     && ok "$e backend queues uploads, merges and montages in its own queues and runs the subtitle batch" || bad "$e backend transcoding settings"
   grep -A3 'name: TRANSCODING_QUEUE_ACCESS_KEY' <<<"$be" | grep -q 'name: ochocast-queue$' \
-    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 3 ] \
-    && ok "$e backend sends with its key, the three relays receive with theirs" || bad "$e queue keys"
+    && [ "$(grep -A3 'name: QUEUE_ACCESS_KEY' <<<"$out" | grep -c 'name: ochocast-queue-relay$')" = 4 ] \
+    && ok "$e backend sends with its key, the three relays and the scaler receive with theirs" || bad "$e queue keys"
   n=0; for w in "Deployment ffmpeg-transcode" "Deployment ffmpeg-merge" "Deployment ffmpeg-render" "StatefulSet transcript"; do
     set -- $w
     grep -q 'ochocast.io/media: "true"' <<<"$(workload "$out" $1 $r-$2)" && n=$((n+1))
@@ -337,6 +337,17 @@ for e in staging production; do
   [ -n "$ign" ] && grep -q '^  replicas: 0$' <<<"$(workload "$out" StatefulSet "$ign")" \
     && grep -q "kind: StatefulSet" <<<"$app" \
     && ok "$e ignoreDifferences targets the rendered subtitle worker ($ign)" || bad "$e ignoreDifferences name '$ign' is not a rendered StatefulSet"
+  # The scaled FFmpeg workers: rendered without replicas (helm and Argo CD leave the scaler's count),
+  # each one in ignoreDifferences, and none other than the scaler's own Role names.
+  n=0; for w in ffmpeg-transcode ffmpeg-merge ffmpeg-render; do
+    d=$(workload "$out" Deployment $r-$w)
+    ! grep -q '^  replicas:' <<<"$d" && grep -q "^      name: $r-$w$" <<<"$app" && n=$((n+1))
+  done
+  role=$(awk 'BEGIN{RS="\n---\n"} /\nkind: Role\n/ && /ffmpeg-scaler/' <<<"$out")
+  [ "$n" = 3 ] && grep -q "resourceNames: \[\"$r-ffmpeg-transcode\",\"$r-ffmpeg-merge\",\"$r-ffmpeg-render\"\]" <<<"$role" \
+    && grep -q 'resources: \[deployments/scale\]' <<<"$role" \
+    && ok "$e FFmpeg workers scaled to zero: no rendered replicas, ignored by Argo CD, scaler limited to their scale" \
+    || bad "$e FFmpeg scale-to-zero: $n of 3 workers unrendered and ignored, or the scaler's Role is wider"
   cert=$gitops/environments/$e/sealed/internal-tls.yaml
   grep -q "secretName: $(sed -n 's/^  existingSecret: \(.*\)  #.*$/\1/p' <<<"$(sed -n '/^internalTLS:/,/^[a-z]/p' $gitops/environments/$e/values.yaml)")$" $cert \
     && ok "$e internal certificate written to internalTLS.existingSecret" || bad "$e internal certificate Secret name"
@@ -479,6 +490,8 @@ refuse "must be above maxReceiveCount x visibilityTimeoutSeconds (39000 s)" -f e
 refuse "must be at least transcoding.jobs.leaseSeconds + 60" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=3900
 refuse "leaseSeconds must be at least 3330" -f examples/values-onprem.yaml --set transcoding.jobs.leaseSeconds=600
 refuse "mergeMaxAttempts must be at most the queue's maxReceiveCount (5)" -f examples/values-onprem.yaml --set transcoding.jobs.mergeMaxAttempts=8
+refuse "transcoding.render.replicas must be 1 or more with transcoding.scaleToZero.enabled" -f examples/values-onprem.yaml --set transcoding.scaleToZero.enabled=true --set transcoding.render.replicas=0
+refuse "cooldownSeconds must be at least 120" -f examples/values-onprem.yaml --set transcoding.scaleToZero.enabled=true --set transcoding.scaleToZero.cooldownSeconds=60
 refuse "transcription.enabled needs transcoding.enabled" -f examples/values-onprem.yaml --set transcoding.enabled=false
 refuse "needs an https objectStorage.endpoint" -f examples/values-onprem.yaml --set objectStorage.endpoint=http://s3.example.org
 

@@ -31,7 +31,9 @@ metadata:
     {{- include "ochocast.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $component }}
 spec:
+  {{- if not $t.scaleToZero.enabled }}
   replicas: {{ $w.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "ochocast.selectorLabels" (dict "root" $ "component" $component) | nindent 6 }}

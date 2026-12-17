@@ -173,6 +173,29 @@ names `helm template` prints (`kind: Service`); the release's namespace forms
   afterwards: they only stop a worker the backend started.
 - With Argo CD, the worker's replica count changes between 0 and 1 outside Git: add
   `ignoreDifferences` for it (`infra/scaleway/gitops/applications.yaml` does).
+- Scale-to-zero of the FFmpeg workers (`transcoding.scaleToZero.enabled`, off by default, on in
+  the reference GitOps environments). The controller `<release>-ffmpeg-scaler`
+  (`files/ffmpeg-scaler.py`) reads each queue's depth every `pollSeconds` (15). A job waiting or
+  in flight starts its worker at `transcoding.<worker|merge|render>.replicas`. A queue empty for
+  `cooldownSeconds` in a row (600) stops it. A failed reading changes nothing. What to know:
+  - The first job after an idle period waits for a worker to start. Measured on Scaleway
+    (2026-12-17, Scaleway Queues, image already on the node): a 30 s upload was playable 42.9 s
+    after it finished, against 15 to 23 s with a worker running. About 12 s to notice the job
+    (`pollSeconds`), 3 s to start the pod, 9 s for the relay to start, then the job. A node
+    without the image adds its pull (136 MB). Lower `pollSeconds` for a quicker start.
+  - The chart no longer renders the workers' replicas: `helm upgrade` and Argo CD leave the
+    controller's count (Argo CD needs the `ignoreDifferences` of
+    `infra/scaleway/gitops/applications.yaml`). The first upgrade that turns it on sets each worker
+    to 1, and the controller stops the idle ones after the cooldown.
+  - Remaining race: if a relay takes a message between the controller's last reading and the
+    scale-down, its pod stops after 60 s and the job comes back after
+    `queue.visibilityTimeoutSeconds` (65 min), counting one attempt. The cooldown, which counts
+    jobs in flight, makes it rare. Not yet handled: a relay that gives its message back on SIGTERM.
+  - It uses the relays' queue key (`GetQueueAttributes`, allowed with Scaleway's receive
+    permission). It serves the queue depth metrics while no relay runs, so `OchocastJobsDeadLettered`
+    keeps working; `OchocastScalerCannotScale` reports a controller that cannot change the scale.
+    Scale a worker by hand meanwhile: `kubectl scale deploy/<release>-ffmpeg-transcode --replicas=1`
+    (the controller stops it again once its queue has been empty for the cooldown).
 - After restoring a database or moving data, rebuild the search index:
   `kubectl exec deploy/<release>-backend -- node dist/search/reindex.cli.js`.
 

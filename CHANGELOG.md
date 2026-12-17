@@ -4,6 +4,27 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- FFmpeg workers scale to zero (`transcoding.scaleToZero.enabled`, off by default): a small
+  controller, `files/ffmpeg-scaler.py`, starts each worker when its queue holds a job and stops it
+  after 10 minutes of an empty queue, as production's serverless containers did. Its Role may only
+  scale the three worker Deployments. With it on, the chart renders no replicas for them, and the
+  reference GitOps environments turn it on with Argo CD `ignoreDifferences` on their replicas. The
+  queue alerts read its metrics while no worker runs; new alert `OchocastScalerCannotScale`.
+  Tested against a fake queue and Kubernetes API (`tests/scripts.sh`) and with promtool.
+- Monitoring, found on the first Scaleway cluster (2026-12-16):
+  - Prometheus ignored the chart's queue-relay PodMonitor: the platform's
+    `monitoring-values.yaml` let it select ServiceMonitors and rules of any label, not PodMonitors,
+    so the three queue alerts could never fire. It now selects every ServiceMonitor, PodMonitor,
+    Probe, ScrapeConfig and rule. New alert `OchocastMetricsMissing`: one of the chart's monitors
+    yields nothing for 15 minutes.
+  - `OchocastComponentDown` fired forever on the transcription server, which scales to 0 between
+    batches. It now counts only components whose desired replicas are above 0.
+  - Alerts went to Alertmanager's `null` receiver. `install.sh` with `MONITORING=1` now needs
+    `ALERT_SLACK_WEBHOOK_URL` (or `ALERT_ROUTING=none`), and takes `ALERT_HEARTBEAT_URL` for a dead
+    man's switch fed by `Watchdog`; the URLs stay in the Secret `monitoring/alertmanager-receivers`.
+  - `tests/monitoring.sh` (CI `chart` job): promtool unit tests of the rules, the Prometheus
+    selectors of the platform values, and delivery through a real Alertmanager to fake receivers.
+
 - `compose-e2e`, `media-compose-e2e`, `live-e2e` and `chart-e2e` get a `timeout-minutes` (20, 15,
   15, 30), about three times their usual length, like `media-e2e` (45). A hung job held its run and
   its runner for GitHub's 6 h default: on 2026-12-15 `compose-e2e` hung in `tests/compose.sh` for

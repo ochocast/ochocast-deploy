@@ -144,6 +144,16 @@
 {{- if and $v.transcoding.render.enabled (gt (int $j.renderMaxAttempts) $receives) -}}
 {{- fail (printf "transcoding.jobs.renderMaxAttempts must be at most the queue's maxReceiveCount (%d): renders are never sent again, their message reaches the dead-letter queue first" $receives) -}}
 {{- end -}}
+{{- if $v.transcoding.scaleToZero.enabled -}}
+{{- range $name, $w := dict "worker" $v.transcoding.worker "merge" $v.transcoding.merge "render" $v.transcoding.render -}}
+{{- if and (or (eq $name "worker") $w.enabled) (lt (int $w.replicas) 1) -}}
+{{- fail (printf "transcoding.%s.replicas must be 1 or more with transcoding.scaleToZero.enabled: the controller scales the worker between 0 and it" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if lt (int $v.transcoding.scaleToZero.cooldownSeconds) 120 -}}
+{{- fail "transcoding.scaleToZero.cooldownSeconds must be at least 120: queue counts lag, and a shorter cooldown stops workers that just took a job" -}}
+{{- end -}}
+{{- end -}}
 {{- if and $v.transcoding.merge.enabled (gt (int $j.mergeMaxAttempts) $receives) -}}
 {{- fail (printf "transcoding.jobs.mergeMaxAttempts must be at most the queue's maxReceiveCount (%d): merges are never sent again, their message reaches the dead-letter queue first" $receives) -}}
 {{- end -}}
