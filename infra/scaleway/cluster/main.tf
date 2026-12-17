@@ -9,12 +9,34 @@ locals {
   # balancer or a DNS name in front and change this endpoint before the first apply.
   endpoint_ip = scaleway_instance_ip.controlplane[0].address
 
+  # Talos puts EPHEMERAL (/var: images, pod data, etcd) on the system disk unless told otherwise, which
+  # leaves the extra volume unused and ~5 GB per node. Select the extra volume by its Scaleway ID: a
+  # looser match (!system_disk, size) could pick a volume the CSI driver attached.
+  ephemeral_patch = { for k, ids in {
+    controlplane = scaleway_block_volume.controlplane_ephemeral[*].id
+    worker       = scaleway_block_volume.worker_ephemeral[*].id
+    } : k => [for id in ids : yamlencode({
+      apiVersion = "v1alpha1"
+      kind       = "VolumeConfig"
+      name       = "EPHEMERAL"
+      provisioning = { diskSelector = {
+        match = "'/dev/disk/by-id/scsi-0SCW_sbs_volume-${element(split("/", id), 1)}' in disk.symlinks"
+      } }
+  })] }
+
   common_patch = {
     machine = {
       install = { disk = var.talos_install_disk, wipe = true }
       network = { interfaces = [{ interface = "eth0", dhcp = true }] }
     }
-    cluster = var.cni == "none" ? { network = { cni = { name = "none" } } } : {}
+    # Flannel otherwise takes the default-route interface (public IP) for VXLAN, which the security
+    # groups drop: pods on different nodes, DNS included, could not reach each other.
+    cluster = {
+      none = { network = { cni = { name = "none" } } }
+      flannel = { network = { cni = { name = "flannel", flannel = {
+        extraArgs = ["--iface-can-reach=${cidrhost(var.private_network_cidr, 1)}"]
+      } } } }
+    }[var.cni]
   }
 }
 
@@ -143,6 +165,11 @@ resource "scaleway_instance_server" "controlplane" {
     delete_on_termination = true
   }
   additional_volume_ids = [scaleway_block_volume.controlplane_ephemeral[count.index].id]
+  # The Scaleway CSI driver attaches PersistentVolumes to the server: without this, every apply
+  # would detach them (Prometheus, Grafana, Alertmanager data) from under running pods.
+  lifecycle {
+    ignore_changes = [additional_volume_ids]
+  }
 
   private_network {
     pn_id = scaleway_vpc_private_network.main.id
@@ -164,6 +191,11 @@ resource "scaleway_instance_server" "worker" {
     delete_on_termination = true
   }
   additional_volume_ids = [scaleway_block_volume.worker_ephemeral[count.index].id]
+  # The Scaleway CSI driver attaches PersistentVolumes to the server: without this, every apply
+  # would detach them (Prometheus, Grafana, Alertmanager data) from under running pods.
+  lifecycle {
+    ignore_changes = [additional_volume_ids]
+  }
 
   private_network {
     pn_id = scaleway_vpc_private_network.main.id
@@ -189,6 +221,9 @@ data "talos_machine_configuration" "controlplane" {
     yamlencode({
       cluster = {
         allowSchedulingOnControlPlanes = true
+        # etcd otherwise advertises the public IP for peer traffic, which the security groups drop:
+        # the other control planes never join and etcd runs on one member.
+        etcd = { advertisedSubnets = [var.private_network_cidr] }
         apiServer = {
           certSANs = concat(["127.0.0.1"], scaleway_instance_ip.controlplane[*].address)
         }
@@ -216,6 +251,7 @@ resource "talos_machine_configuration_apply" "controlplane" {
   depends_on                  = [scaleway_instance_server.controlplane]
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
+  config_patches              = [local.ephemeral_patch.controlplane[count.index]]
   node                        = scaleway_instance_ip.controlplane[count.index].address
   endpoint                    = scaleway_instance_ip.controlplane[count.index].address
 }
@@ -235,6 +271,7 @@ resource "talos_machine_configuration_apply" "worker" {
   depends_on                  = [scaleway_instance_server.worker]
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.worker.machine_configuration
+  config_patches              = [local.ephemeral_patch.worker[count.index]]
   node                        = scaleway_instance_ip.worker[count.index].address
   endpoint                    = scaleway_instance_ip.worker[count.index].address
 }

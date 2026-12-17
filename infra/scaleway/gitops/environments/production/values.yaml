@@ -4,11 +4,12 @@
 # every Secret the chart would generate is given here instead.
 host: live.example.org
 
-# Images: the public ones this repository publishes (chart defaults). Pin the "sha-<commit>" build
-# checked on staging (infra/scaleway/README.md, "Deploying a new version"); empty follows
-# "contract-<N>" like staging, which a restart can move to an untested-in-staging build.
-image:
-  tag: ""
+# Images: the public ones this repository publishes (chart defaults). Production runs only the build
+# in ./release.yaml (its sha- tag and the seven image digests), which promote-stable.yml writes once
+# staging has run it (infra/scaleway/README.md, "Deploying a new version"). The chart refuses to render
+# production without it, so a restart can never pull a build staging has not run.
+release:
+  channel: production
 
 # Two of each stateless component, spread over the worker nodes: a node loss or an upgrade does not
 # interrupt the site. The chat is shared between backend replicas through Redis.
@@ -94,6 +95,10 @@ transcoding:
       transcodeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-transcode-dead
       mergeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-merge-dead
       renderDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-production-render-dead
+  # Workers at 0 while their queue stays empty for 10 minutes, as production's serverless containers
+  # (files/ffmpeg-scaler.py). Argo CD ignores their replicas (applications.yaml).
+  scaleToZero:
+    enabled: true
   worker:
     nodeSelector: { ochocast.io/media: "true" }
   merge:

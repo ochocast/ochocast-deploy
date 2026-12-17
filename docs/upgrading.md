@@ -80,7 +80,7 @@ not removed.
 | Your release | Add to its values |
 |---|---|
 | sets `image.tag` to a commit | nothing required: it keeps that build. To follow the application, remove it (or set `contract-1`); to pin, use a `sha-` tag |
-| Argo CD, production | pin `image.tag: sha-<commit>` checked on staging: an unpinned release takes a new build at its next pod restart |
+| Argo CD, production | pin `image.tag: sha-<commit>` checked on staging: an unpinned release takes a new build at its next pod restart. Better, `release.channel: production` with the build in `release.yaml` written by `promote-stable.yml`, as `infra/scaleway/gitops` does (`docs/versions.md`, "Release channels") |
 | `postgresql.mode: external` | nothing, if the database user can create extensions. Otherwise create `unaccent` (needed by search) as an administrator before upgrading |
 | turns on `transcoding.enabled` (new) | `ingress.tls.enabled` (an https `transcoding.backendUrl` alone is not enough: the backend's public URL must be https). Under Argo CD: `transcoding.existingSecret` (keys `dispatchSecret`, `callbackSecret` of 32+ characters, `accessKey`, `secretKey`) and `internalTLS.existingSecret` |
 | turns on `transcription.enabled` (new) | `transcoding.enabled` and an https `objectStorage.endpoint`. Under Argo CD: `transcription.existingSecret` (`apiKey`, `controlToken`, 32+ characters), and `ignoreDifferences` on the worker's replicas |

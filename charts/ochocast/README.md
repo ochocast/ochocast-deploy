@@ -37,6 +37,7 @@ follow [`docs/production.md`](../../docs/production.md). Upgrading: [`docs/upgra
 |---|---|
 | `host` | public hostname: `/` frontend, `/api` and `/socket.io` backend |
 | `image.registry`, `image.tag` | the published images and the tested app version by default; set them for your own builds (component `*.image.repository` / `*.image.tag` override) |
+| `release.channel`, `image.digests` | `dev` by default; `production` refuses to render without a pinned build and the seven image digests, which it then pulls by digest (`docs/versions.md`, "Release channels") |
 | `postgresql.mode` | `bundled` (StatefulSet, one pod, daily dumps to S3) or `external` (`postgresql.external.*`) |
 | `postgresql.bundled.backup.*` | schedule and retention of the dumps, in the bucket `objectStorage.buckets.backups` |
 | `objectStorage.*` | S3 endpoint, region, Secret with `accessKey`/`secretKey`, bucket names |

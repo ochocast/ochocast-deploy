@@ -95,7 +95,7 @@ secret manager or sealed in Git (Sealed Secrets, SOPS, External Secrets), never 
 | Network | Network policies enforced | an enforcing CNI (Cilium, Calico); `networkPolicy.enabled: true`; check a pod outside the release cannot reach the backend |
 | Live | Streamers behind company firewalls can publish | a TURN relay: `sfu.turn.bundled` (worker pods), `infra/scaleway/sfu-support` (Scaleway) or your coturn in `sfu.turn`, and OBS tested from such a network |
 | Live | Enough SFU capacity for the largest event | load test with `infra/onprem/load.sh`; see below |
-| Operations | Alerts reach a person | Alertmanager receivers (e-mail, Slack, on-call tool) for the `Ochocast*` alerts |
+| Operations | Alerts reach a person | `ALERT_SLACK_WEBHOOK_URL` and `ALERT_HEARTBEAT_URL` given to `install.sh` (or your own Alertmanager receivers), and the test alert it prints received by the people on call |
 | Operations | Upgrades rehearsed | the next chart version applied on staging first (docs/upgrading.md) |
 | Operations | Someone owns security updates | watch this repository's releases and its image workflow; move `image.tag` to a newer `sha-` build when the images report fixable critical CVEs |
 | Media | Uploads are transcoded, subtitles appear the next morning | upload a short video, check its renditions; after 02:00, check its subtitles (operations, "Transcoding and subtitles") |

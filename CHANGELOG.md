@@ -4,6 +4,46 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- `docs/deployment-guide.md`: the full path to production on Scaleway, from the template pull
+  requests to merge and the GitHub and Scaleway settings, through the 10 install steps and the
+  proofs to run before users, to releases, operations, troubleshooting and the migration of the
+  current production. Documentation only; the chart is unchanged.
+- Release channels: `release.channel` (`dev` by default, `staging`, `production`) and
+  `image.digests`. A digest-pinned image is pulled as `<registry>/<name>@sha256:…`. With
+  `production` the chart refuses to render unless `image.tag` names a build (not `contract-N`), the
+  seven digests are set, and no component follows a `contract-` tag: a restart can no longer pull a
+  build staging has not run. The reference GitOps production values now read
+  `environments/production/release.yaml` (Argo CD's second value file), written only by the new
+  `promote-stable.yml` workflow: dispatched by hand with a `sha-` build, it resolves the digests,
+  verifies the signatures and opens the release pull request, nothing else. It needs a `production`
+  environment with reviewers and a GitHub App (`docs/versions.md`, "Release channels"). Staging runs on `staging` and still follows `contract-N`.
+  Upgrading a copy of the GitOps setup: add `release.yaml` to the production Application, or keep
+  production on `release.channel: dev` until the first release.
+- FFmpeg workers scale to zero (`transcoding.scaleToZero.enabled`, off by default): a small
+  controller, `files/ffmpeg-scaler.py`, starts each worker when its queue holds a job and stops it
+  after 10 minutes of an empty queue, as production's serverless containers did. Its Role may only
+  scale the three worker Deployments. With it on, the chart renders no replicas for them, and the
+  reference GitOps environments turn it on with Argo CD `ignoreDifferences` on their replicas. The
+  queue alerts read its metrics while no worker runs; new alert `OchocastScalerCannotScale`.
+  Tested against a fake queue and Kubernetes API (`tests/scripts.sh`) and with promtool.
+- Monitoring, found on the first Scaleway cluster (2026-12-16):
+  - Prometheus ignored the chart's queue-relay PodMonitor: the platform's
+    `monitoring-values.yaml` let it select ServiceMonitors and rules of any label, not PodMonitors,
+    so the three queue alerts could never fire. It now selects every ServiceMonitor, PodMonitor,
+    Probe, ScrapeConfig and rule. New alert `OchocastMetricsMissing`: one of the chart's monitors
+    yields nothing for 15 minutes.
+  - `OchocastComponentDown` fired forever on the transcription server, which scales to 0 between
+    batches. It now counts only components whose desired replicas are above 0.
+  - Alerts went to Alertmanager's `null` receiver. `install.sh` with `MONITORING=1` now needs
+    `ALERT_SLACK_WEBHOOK_URL` (or `ALERT_ROUTING=none`), and takes `ALERT_HEARTBEAT_URL` for a dead
+    man's switch fed by `Watchdog`; the URLs stay in the Secret `monitoring/alertmanager-receivers`.
+  - `tests/monitoring.sh` (CI `chart` job): promtool unit tests of the rules, the Prometheus
+    selectors of the platform values, and delivery through a real Alertmanager to fake receivers.
+
+- `compose-e2e`, `media-compose-e2e`, `live-e2e` and `chart-e2e` get a `timeout-minutes` (20, 15,
+  15, 30), about three times their usual length, like `media-e2e` (45). A hung job held its run and
+  its runner for GitHub's 6 h default: on 2026-12-15 `compose-e2e` hung in `tests/compose.sh` for
+  over 25 min. `chart-e2e`'s 30 covers building its images; the tests are unchanged.
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in

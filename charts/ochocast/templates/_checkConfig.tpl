@@ -7,6 +7,24 @@
 {{- if not $v.image.registry -}}
 {{- fail "image.registry is required: leave the default (public images) or set the registry holding your own builds (docs/operations.md)" -}}
 {{- end -}}
+{{- if eq (default "dev" $v.release.channel) "production" -}}
+{{- $fix := "dispatch .github/workflows/promote-stable.yml, or set release.channel to staging or dev (docs/versions.md, \"Release channels\")" -}}
+{{- if or (not $v.image.tag) (hasPrefix "contract-" (toString $v.image.tag)) -}}
+{{- fail (printf "release.channel=production needs image.tag set to the release's build (sha-<commit>), not the moving %q: the SFU worker VMs pull by tag; %s" (include "ochocast.tag" .) $fix) -}}
+{{- end -}}
+{{- $digests := default dict $v.image.digests -}}
+{{- range $name := list "ochocast-frontend" "ochocast-backend" "sfu-controlplane" "sfu" "live-recorder" "ffmpeg-worker" "transcript" -}}
+{{- if not (index $digests $name) -}}
+{{- fail (printf "release.channel=production runs pinned images: image.digests.%s is missing; %s" $name $fix) -}}
+{{- end -}}
+{{- end -}}
+{{- $tags := dict "frontend.image.tag" $v.frontend.image.tag "backend.image.tag" $v.backend.image.tag "recorder.image.tag" $v.recorder.image.tag "sfu.scaleway.image.tag" $v.sfu.scaleway.image.tag "sfu.scaleway.workerImage.tag" $v.sfu.scaleway.workerImage.tag "sfu.kubernetes.image.tag" $v.sfu.kubernetes.image.tag "sfu.kubernetes.workerImage.tag" $v.sfu.kubernetes.workerImage.tag "transcoding.worker.image.tag" $v.transcoding.worker.image.tag "transcription.worker.image.tag" $v.transcription.worker.image.tag -}}
+{{- range $key, $tag := $tags -}}
+{{- if hasPrefix "contract-" (toString $tag) -}}
+{{- fail (printf "release.channel=production refuses %s=%q: a contract-<N> tag moves; leave it empty (image.tag applies) or pin a build" $key $tag) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $v.postgresql.mode "external" -}}
 {{- if or (not $v.postgresql.external.host) (not $v.postgresql.external.existingSecret) -}}
 {{- fail "postgresql.mode=external needs postgresql.external.host and postgresql.external.existingSecret" -}}
@@ -143,6 +161,16 @@
 {{- end -}}
 {{- if and $v.transcoding.render.enabled (gt (int $j.renderMaxAttempts) $receives) -}}
 {{- fail (printf "transcoding.jobs.renderMaxAttempts must be at most the queue's maxReceiveCount (%d): renders are never sent again, their message reaches the dead-letter queue first" $receives) -}}
+{{- end -}}
+{{- if $v.transcoding.scaleToZero.enabled -}}
+{{- range $name, $w := dict "worker" $v.transcoding.worker "merge" $v.transcoding.merge "render" $v.transcoding.render -}}
+{{- if and (or (eq $name "worker") $w.enabled) (lt (int $w.replicas) 1) -}}
+{{- fail (printf "transcoding.%s.replicas must be 1 or more with transcoding.scaleToZero.enabled: the controller scales the worker between 0 and it" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if lt (int $v.transcoding.scaleToZero.cooldownSeconds) 120 -}}
+{{- fail "transcoding.scaleToZero.cooldownSeconds must be at least 120: queue counts lag, and a shorter cooldown stops workers that just took a job" -}}
+{{- end -}}
 {{- end -}}
 {{- if and $v.transcoding.merge.enabled (gt (int $j.mergeMaxAttempts) $receives) -}}
 {{- fail (printf "transcoding.jobs.mergeMaxAttempts must be at most the queue's maxReceiveCount (%d): merges are never sent again, their message reaches the dead-letter queue first" $receives) -}}
