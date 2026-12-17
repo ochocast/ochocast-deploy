@@ -62,10 +62,12 @@ prepull() {
 }
 argocd() {
   # k3s's metrics-server samples every 10 s instead of 15 s: an HPA shows a value sooner after a pod
-  # starts. (metrics-server chart 3.14.0 with the same setting crash-looped on k3d, run 50079238147.)
+  # starts. metrics-server refuses a resolution not above its kubelet request timeout (10 s by default),
+  # so that timeout becomes 5 s (a scrape on this one node takes well under a second).
   until kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; do sleep 1; done
   kubectl -n kube-system get deploy metrics-server -o json \
-    | jq '.spec.template.spec.containers[0].args |= (map(select(startswith("--metric-resolution") | not)) + ["--metric-resolution=10s"])' \
+    | jq '.spec.template.spec.containers[0].args |= (map(select(startswith("--metric-resolution") or startswith("--kubelet-request-timeout") | not))
+          + ["--metric-resolution=10s", "--kubelet-request-timeout=5s"])' \
     | kubectl replace -f - >"$POOL_DIR/metrics-server.log" 2>&1
   kubectl create namespace argocd >/dev/null
   kubectl apply -n argocd --server-side \
