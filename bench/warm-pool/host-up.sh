@@ -33,11 +33,26 @@ stage "k3d cluster and registry"
 for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu; do
   docker image inspect "ghcr.io/ochocast/ochocast-deploy/$i:$app" >/dev/null
 done
+# k3d can report "Successfully imported" when its tarball was lost (run 50089999108: "ctr: open
+# /k3d/images/...tar: no such file or directory", the import racing the tools node k3d had just used
+# to create the cluster): each image is checked on the node, and the import retried.
+import_checked() {
+  local try img missing
+  for try in 1 2 3; do
+    k3d image import -c $cluster "$@" >>"$POOL_DIR/import.log" 2>&1
+    missing=
+    for img in "$@"; do
+      docker exec k3d-$cluster-server-0 crictl inspecti "$img" >/dev/null 2>&1 || missing="$missing $img"
+    done
+    [ -z "$missing" ] && return 0
+    echo "import $try: not on the node:$missing" >>"$POOL_DIR/import.log"; sleep 2
+  done
+  echo "images not imported after 3 tries:$missing" >&2; return 1
+}
 images() {
-  k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app \
-    >"$POOL_DIR/import.log" 2>&1
+  import_checked ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app
   docker build -q -t ochocast-keycloak-pool:local "$here/keycloak" >/dev/null
-  k3d image import -c $cluster ochocast-keycloak-pool:local >>"$POOL_DIR/import.log" 2>&1
+  import_checked ochocast-keycloak-pool:local
   stage "application images imported ($app), Keycloak built for the pool"
 }
 charts() {
