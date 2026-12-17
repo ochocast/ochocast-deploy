@@ -4,6 +4,20 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- Monitoring, found on the first Scaleway cluster (2026-12-16):
+  - Prometheus ignored the chart's queue-relay PodMonitor: the platform's
+    `monitoring-values.yaml` let it select ServiceMonitors and rules of any label, not PodMonitors,
+    so the three queue alerts could never fire. It now selects every ServiceMonitor, PodMonitor,
+    Probe, ScrapeConfig and rule. New alert `OchocastMetricsMissing`: one of the chart's monitors
+    yields nothing for 15 minutes.
+  - `OchocastComponentDown` fired forever on the transcription server, which scales to 0 between
+    batches. It now counts only components whose desired replicas are above 0.
+  - Alerts went to Alertmanager's `null` receiver. `install.sh` with `MONITORING=1` now needs
+    `ALERT_SLACK_WEBHOOK_URL` (or `ALERT_ROUTING=none`), and takes `ALERT_HEARTBEAT_URL` for a dead
+    man's switch fed by `Watchdog`; the URLs stay in the Secret `monitoring/alertmanager-receivers`.
+  - `tests/monitoring.sh` (CI `chart` job): promtool unit tests of the rules, the Prometheus
+    selectors of the platform values, and delivery through a real Alertmanager to fake receivers.
+
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in

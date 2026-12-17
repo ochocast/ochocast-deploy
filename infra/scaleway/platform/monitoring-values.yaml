@@ -1,8 +1,13 @@
 # kube-prometheus-stack for the chart's alerts (metrics.serviceMonitor / metrics.prometheusRule).
-# Prometheus picks up ServiceMonitors and PrometheusRules from every namespace.
+# Prometheus picks up every ServiceMonitor, PodMonitor, Probe, ScrapeConfig and PrometheusRule, from
+# every namespace, whatever their labels. Leaving one selector out makes the stack select only its own
+# objects of that kind: the chart's queue-relay PodMonitor then yields nothing, and its alerts never fire.
 prometheus:
   prometheusSpec:
     serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
     retention: 15d
     storageSpec:
@@ -17,7 +22,7 @@ alertmanager:
         spec:
           storageClassName: scw-bssd
           resources: { requests: { storage: 2Gi } }
-  # Route alerts to your team: e-mail, Slack, PagerDuty... (Alertmanager "receivers").
+  # Receivers and routes: alerting-values.sh, from install.sh's ALERT_* variables.
 grafana:
   persistence: { enabled: true, storageClassName: scw-bssd, size: 2Gi }
 # Talos runs these control plane components on the host: not scraped by default.

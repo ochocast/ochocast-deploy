@@ -77,8 +77,8 @@ StorageClass ([`CHANGELOG.md`](../CHANGELOG.md)).
 - The 0.3 platform (`infra/scaleway/platform/install.sh`: Traefik, metrics-server, Scaleway CSI,
   kube-prometheus-stack) has been rendered with each chart's pinned version, not installed on a
   Talos cluster on Scaleway.
-- The alert rules are rendered and checked by `tests/chart.sh`; they have not fired on a real
-  Prometheus.
+- The alert rules are unit-tested with promtool and their delivery with a real Alertmanager and
+  fake receivers (`tests/monitoring.sh`); they have not yet reached a real Slack from a cluster.
 
 ## Pitfalls to avoid in your copy
 

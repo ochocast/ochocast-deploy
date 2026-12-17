@@ -316,7 +316,7 @@ adds these alerts:
 
 | Alert | Fires when |
 |---|---|
-| `OchocastComponentDown` (critical) | a Deployment or StatefulSet of the release has no ready pod for 5 minutes |
+| `OchocastComponentDown` (critical) | a Deployment or StatefulSet of the release that should run (desired replicas above 0) has no ready pod for 5 minutes; the transcription server, at 0 between batches, does not count |
 | `OchocastPodRestarting` | a pod restarts more than 3 times in 30 minutes |
 | `OchocastVolumeFilling` | a volume of the release is more than 85% full |
 | `OchocastBackupFailed` | a database backup job failed |
@@ -325,6 +325,7 @@ adds these alerts:
 | `OchocastJobsDeadLettered` | transcoding on: a transcode, merge or montage job reached its dead-letter queue (it failed `maxReceiveCount` times) |
 | `OchocastQueueRelayErrors` | transcoding on: a queue relay failed more than 3 receive or acknowledge calls in 15 minutes |
 | `OchocastQueueDepthUnknown` | transcoding on: the relays could not read the queue depths for 30 minutes |
+| `OchocastMetricsMissing` | with `metrics.serviceMonitor.enabled`: Prometheus collected nothing for 15 minutes from one of the chart's monitors (label `source`: `keycloak`, `sfu-controlplane` or `queue-relay`). Usually Prometheus does not select it, and the alerts built on it cannot fire |
 
 With transcoding, `metrics.serviceMonitor.enabled` also adds a PodMonitor for the queue relays
 (port `relay-metrics`, 9100): `ochocast_relay_messages_total{result=done|refused|retried}`,
@@ -337,5 +338,24 @@ them). After fixing the cause of an alert on dead-lettered jobs, empty the dead-
 backend sends the transcoding jobs again by itself (`transcoding.jobs`), organizers restart failed
 merges, and creators save a failed montage again.
 
-Route them to people in Alertmanager. Each pod also logs to stdout: ship them with your cluster's
-log collector (Loki, Elastic, your cloud's).
+Prometheus must select the chart's ServiceMonitors, PodMonitor and PrometheusRule. The platform's
+`infra/scaleway/platform/monitoring-values.yaml` makes it select every one, whatever its labels;
+with another kube-prometheus-stack, set the same `*SelectorNilUsesHelmValues: false` or give the
+labels your Prometheus selects in `metrics.serviceMonitor.labels`. `OchocastMetricsMissing` fires
+when a monitor yields nothing.
+
+Alerts must reach a person. `infra/scaleway/platform/install.sh` with `MONITORING=1` asks for
+`ALERT_SLACK_WEBHOOK_URL` (an incoming webhook in the Slack format: Slack, Mattermost, Rocket.Chat,
+Discord's `.../slack` URL), and refuses to install without it unless `ALERT_ROUTING=none`. Every
+alert goes there, then its resolution. Set `ALERT_HEARTBEAT_URL` too: a dead man's switch
+(Healthchecks.io, Cronitor...) that Alertmanager calls every 5 minutes with the always-firing
+`Watchdog` alert, and that warns you on its own when the calls stop, so a dead Prometheus or
+Alertmanager does not go unnoticed. Configure that check for a ping every 5 minutes with 10 minutes
+of grace. Both URLs live in the Secret `monitoring/alertmanager-receivers` (keys `slack-webhook-url`,
+`heartbeat-url`), which Alertmanager reads at each send: to change one, run `install.sh` again or
+edit the Secret. For e-mail, PagerDuty or another receiver, add it to the values that
+`platform/alerting-values.sh` prints. Check delivery after any change with the test alert that
+`install.sh` prints at the end.
+
+Each pod also logs to stdout: ship them with your cluster's log collector (Loki, Elastic, your
+cloud's).

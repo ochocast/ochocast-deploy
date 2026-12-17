@@ -631,7 +631,8 @@ metrics:
     labels: {}
     interval: 30s
   prometheusRule:
-    # -- Alerts: component down, backups failing or late, volumes filling up, SFU workers at the maximum.
+    # -- Alerts: component down, backups failing or late, volumes filling up, SFU workers at the maximum,
+    # transcoding jobs failing, and monitors that yield no metrics (docs/operations.md, Monitoring).
     enabled: false
 nodeSelector: {}
 tolerations: []

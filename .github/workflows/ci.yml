@@ -32,6 +32,9 @@ jobs:
           tests/backup.sh
       # The chart's own scripts (queue relay, transcription controller) against fake services.
       - run: tests/scripts.sh
+      # Alert rules (promtool unit tests), the platform's Prometheus selectors, and alert delivery
+      # through a real Alertmanager to fake receivers.
+      - run: tests/monitoring.sh
 
   # The application's main fits the infrastructure contract. Fails when the application needs
   # something this template does not provide yet: classify it in contract/ochocast.toml.
