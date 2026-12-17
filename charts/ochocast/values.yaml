@@ -17,12 +17,26 @@ image:
   # -- Image tag shared by all components unless a component sets its own. Empty = the chart's
   # appVersion, "contract-<N>": the newest application commit of main that passed the infrastructure
   # contract check and the end-to-end tests of this chart (docs/versions.md). It moves as the
-  # application evolves. For production, pin the "sha-<commit>" tag it pointed to when you tested.
+  # application evolves. For production, pin the "sha-<commit>" tag it pointed to when you tested,
+  # with image.digests and release.channel=production.
   tag: ""
   # -- Empty = Always for the moving "contract-<N>" tag, IfNotPresent for any other.
   pullPolicy: ""
   # -- Names of existing image pull Secrets, e.g. [{name: my-registry}].
   pullSecrets: []
+  # -- Pins an image to its content: image name (ochocast-frontend, ochocast-backend, sfu-controlplane,
+  # sfu, live-recorder, ffmpeg-worker, transcript) to "sha256:<64 hex>", the multi-platform index
+  # digest. A pinned image is pulled as <registry>/<name>@<digest> whatever its tag says. With
+  # release.channel=production all seven are required: .github/workflows/promote-stable.yml writes
+  # them (docs/versions.md, "Release channels").
+  digests: {}
+
+release:
+  # -- Which builds this install may run (docs/versions.md, "Release channels"). dev: anything (the
+  # default). staging: follows contract-<N> to try each new build. production: only the build written
+  # by promote-stable.yml: image.tag set to that build (not contract-<N>), all seven image.digests set,
+  # and no component following a "contract-" tag, so a restart never pulls a build staging has not run.
+  channel: dev
 
 frontend:
   image:

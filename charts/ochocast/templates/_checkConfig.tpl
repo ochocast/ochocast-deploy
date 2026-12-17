@@ -7,6 +7,24 @@
 {{- if not $v.image.registry -}}
 {{- fail "image.registry is required: leave the default (public images) or set the registry holding your own builds (docs/operations.md)" -}}
 {{- end -}}
+{{- if eq (default "dev" $v.release.channel) "production" -}}
+{{- $fix := "dispatch .github/workflows/promote-stable.yml, or set release.channel to staging or dev (docs/versions.md, \"Release channels\")" -}}
+{{- if or (not $v.image.tag) (hasPrefix "contract-" (toString $v.image.tag)) -}}
+{{- fail (printf "release.channel=production needs image.tag set to the release's build (sha-<commit>), not the moving %q: the SFU worker VMs pull by tag; %s" (include "ochocast.tag" .) $fix) -}}
+{{- end -}}
+{{- $digests := default dict $v.image.digests -}}
+{{- range $name := list "ochocast-frontend" "ochocast-backend" "sfu-controlplane" "sfu" "live-recorder" "ffmpeg-worker" "transcript" -}}
+{{- if not (index $digests $name) -}}
+{{- fail (printf "release.channel=production runs pinned images: image.digests.%s is missing; %s" $name $fix) -}}
+{{- end -}}
+{{- end -}}
+{{- $tags := dict "frontend.image.tag" $v.frontend.image.tag "backend.image.tag" $v.backend.image.tag "recorder.image.tag" $v.recorder.image.tag "sfu.scaleway.image.tag" $v.sfu.scaleway.image.tag "sfu.scaleway.workerImage.tag" $v.sfu.scaleway.workerImage.tag "sfu.kubernetes.image.tag" $v.sfu.kubernetes.image.tag "sfu.kubernetes.workerImage.tag" $v.sfu.kubernetes.workerImage.tag "transcoding.worker.image.tag" $v.transcoding.worker.image.tag "transcription.worker.image.tag" $v.transcription.worker.image.tag -}}
+{{- range $key, $tag := $tags -}}
+{{- if hasPrefix "contract-" (toString $tag) -}}
+{{- fail (printf "release.channel=production refuses %s=%q: a contract-<N> tag moves; leave it empty (image.tag applies) or pin a build" $key $tag) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $v.postgresql.mode "external" -}}
 {{- if or (not $v.postgresql.external.host) (not $v.postgresql.external.existingSecret) -}}
 {{- fail "postgresql.mode=external needs postgresql.external.host and postgresql.external.existingSecret" -}}

@@ -25,9 +25,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- default .Chart.AppVersion .Values.image.tag -}}
 {{- end -}}
 
-{{/* usage: include "ochocast.image" (dict "root" . "image" .Values.frontend.image) */}}
+{{/* usage: include "ochocast.image" (dict "root" . "image" .Values.frontend.image)
+     <registry>/<name>@<digest> when image.digests pins that image, <registry>/<name>:<tag> otherwise. */}}
 {{- define "ochocast.image" -}}
-{{- printf "%s/%s:%s" (trimSuffix "/" .root.Values.image.registry) .image.repository (default (include "ochocast.tag" .root) .image.tag) -}}
+{{- $registry := trimSuffix "/" .root.Values.image.registry -}}
+{{- $digest := index (default dict .root.Values.image.digests) .image.repository -}}
+{{- if $digest -}}
+{{- printf "%s/%s@%s" $registry .image.repository $digest -}}
+{{- else -}}
+{{- printf "%s/%s:%s" $registry .image.repository (default (include "ochocast.tag" .root) .image.tag) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* "true" when browsers reach the site over HTTPS: TLS ended by the ingress (ingress.tls.enabled)
