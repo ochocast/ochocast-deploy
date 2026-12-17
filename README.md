@@ -14,7 +14,9 @@ Three ways to use it:
 | **Copy the reference setup** (Scaleway + Talos + Argo CD) as is | [`infra/scaleway/`](infra/scaleway/) | half a day |
 
 Deploying with an AI agent: point it at [`AGENTS.md`](AGENTS.md). Running it for a company: [`docs/production.md`](docs/production.md) gives a production values
-file, the checklist before go-live and what availability to expect.
+file, the checklist before go-live and what availability to expect. Moving to production on
+Scaleway: [`docs/deployment-guide.md`](docs/deployment-guide.md) lists what to merge, set up,
+install, prove and run, in order.
 
 Each folder stands alone, so you can also take only one part, for example the Talos cluster
 module or the coturn relay. [`docs/architecture.md`](docs/architecture.md) describes every building
@@ -247,7 +249,8 @@ compose/             Docker Compose: the whole platform on one machine, TLS by C
 infra/onprem/        One Linux machine: k3s, private CA, SeaweedFS, SFU workers autoscaled
 infra/scaleway/      Reference infrastructure: Talos cluster, managed DB + buckets, coturn,
                      platform install, Argo CD applications
-docs/                Architecture and building blocks, production guide, operations, upgrading, known issues
+docs/                Architecture and building blocks, production guide, Scaleway deployment guide,
+                     operations, upgrading, known issues
 CHANGELOG.md         What changed in each chart version
 SECURITY.md          Reporting a vulnerability, verifying images
 tests/chart.sh       Chart contract tests (needs helm)

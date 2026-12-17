@@ -4,6 +4,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- `docs/deployment-guide.md`: the full path to production on Scaleway, from the template pull
+  requests to merge and the GitHub and Scaleway settings, through the 10 install steps and the
+  proofs to run before users, to releases, operations, troubleshooting and the migration of the
+  current production. Documentation only; the chart is unchanged.
 - Release channels: `release.channel` (`dev` by default, `staging`, `production`) and
   `image.digests`. A digest-pinned image is pulled as `<registry>/<name>@sha256:…`. With
   `production` the chart refuses to render unless `image.tag` names a build (not `contract-N`), the
