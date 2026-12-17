@@ -1,0 +1,13 @@
+# The build production runs. Written by .github/workflows/promote-stable.yml: do not edit by hand.
+# Release a build: dispatch that workflow, then review and merge its pull request (docs/versions.md,
+# "Release channels"). Roll back: revert that pull request.
+image:
+  tag: sha-f6989edac61e
+  digests:
+    ochocast-frontend: sha256:ca1ab4e5295c7a45c00805fcae2868abbf81dc8a80607b13a7604043b44de8b1
+    ochocast-backend: sha256:e6c96d19a6051f32e99e5ef23a5b21ab5425cbc36863cf7c48a37b70ebd86b21
+    sfu-controlplane: sha256:68c6dd7f867620e854f0df739325a97936701c0c61e035668c285da28e9be3bb
+    sfu: sha256:9ee587e7931edf5ab649c5f04a5179b63250d954b8f43ee7e7d6da63d8ce5e24
+    live-recorder: sha256:f530670836946472d0622c000abbf3bc7e260a854fab8a94bcfd5d238e594a33
+    ffmpeg-worker: sha256:817b68fcdb3c9690a68b26eb9090780d90b9bf8713253016628d200d5ff6b23e
+    transcript: sha256:852b15edcddf7ed9a045aecda59d858059e39ace63c60d131ea5cdcbd248c23d

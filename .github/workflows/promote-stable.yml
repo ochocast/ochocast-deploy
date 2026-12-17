@@ -1,0 +1,111 @@
+name: promote-stable
+
+# Chooses the build production runs, by hand, after staging ran it (docs/versions.md, "Release
+# channels"). Nothing in production changes until the pull request it opens is merged: production
+# renders only infra/scaleway/gitops/environments/production/release.yaml, which this writes.
+# 1. Resolves the multi-platform digests of the build's seven images.
+# 2. Verifies each was signed by images.yml on main (cosign, keyless) and that production renders.
+# 3. Opens a pull request to main replacing release.yaml: tag, digests, previous digests for the
+#    rollback. Merged, it reaches production like any change: main, then a pull request to production.
+# It changes nothing else: no registry tag, no cluster.
+# Set up once, before the first run (an organization admin):
+# - an environment named "production" with required reviewers: the job waits for one of them. Create
+#   it first: a run without it creates it with no reviewers;
+# - a GitHub App with contents and pull-requests write on this repository, its ID in the variable
+#   RELEASE_APP_ID and its key in the secret RELEASE_APP_PRIVATE_KEY. A pull request opened with
+#   GITHUB_TOKEN would get no checks, and this repository does not let Actions open pull requests.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build to release, the sha-<12 hex> tag staging runs (images.yml summary)
+        required: true
+
+# One release at a time.
+concurrency:
+  group: promote-stable
+  cancel-in-progress: false
+
+# Actions are pinned to commits (a tag can be moved); the comment names the release.
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      packages: read         # resolve the digests
+    env:
+      BUILD: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false   # the release branch is pushed with the token below
+      - name: Build name and release App
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          [[ $BUILD =~ ^sha-[0-9a-f]{12}$ ]] || { echo "::error::build must be a sha-<12 hex> tag, not '$BUILD'"; exit 1; }
+          [ -n "$APP_ID" ] || { echo "::error::set the RELEASE_APP_ID variable and RELEASE_APP_PRIVATE_KEY secret (docs/versions.md, \"Release channels\")"; exit 1; }
+          echo "REGISTRY=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.2.0
+      - name: Resolve the digests and write the release file
+        run: |
+          .github/scripts/promote-stable.sh "$BUILD" "$REGISTRY" \
+            infra/scaleway/gitops/environments/production/release.yaml > "$RUNNER_TEMP/digests.md"
+          cat "$RUNNER_TEMP/digests.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Signed by images.yml on main
+        run: |
+          sed -n 's/^    \([a-z-]*\): \(sha256:[0-9a-f]*\)$/\1 \2/p' infra/scaleway/gitops/environments/production/release.yaml |
+          while read -r name digest; do
+            cosign verify "$REGISTRY/$name@$digest" \
+              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/images.yml@refs/heads/main" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            echo "$name@$digest: signature verified"
+          done
+      - name: Render production with it
+        run: |
+          helm template ochocast-production charts/ochocast -n production \
+            -f infra/scaleway/gitops/environments/production/values.yaml \
+            -f infra/scaleway/gitops/environments/production/release.yaml > /dev/null
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - name: Open the release pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          file=infra/scaleway/gitops/environments/production/release.yaml
+          if git diff --quiet -- "$file"; then echo "production already runs $BUILD"; exit 0; fi
+          branch=release/$BUILD
+          git config user.name "promote-stable"
+          git config user.email "promote-stable@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "Release $BUILD to production" -- "$file"
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" "$branch"
+          {
+            echo "Production runs this build once this is merged to \`main\`, then \`main\` to \`production\` (infra/scaleway/README.md, \"Deploying a new version\")."
+            echo "Roll back: revert this pull request. Requested by @${{ github.actor }} in run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
+            echo
+            cat "$RUNNER_TEMP/digests.md"
+          } > "$RUNNER_TEMP/body.md"
+          if gh pr view "$branch" --json state -q .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$branch" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$branch" --title "Release $BUILD to production" --body-file "$RUNNER_TEMP/body.md"
+          fi

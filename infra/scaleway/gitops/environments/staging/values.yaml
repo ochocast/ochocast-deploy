@@ -8,6 +8,8 @@ host: staging.example.org
 # application commit that passed this template's tests. Kubernetes pulls it again when a pod starts,
 # so restart the Deployments to take a newer build (docs/versions.md). To freeze staging on a build,
 # set image.tag to its "sha-<commit>" tag.
+release:
+  channel: staging
 
 # One of each: staging only checks a version before production.
 

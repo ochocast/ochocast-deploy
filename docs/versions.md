@@ -49,7 +49,8 @@ So `contract-N` is always the newest application build that fits this template a
 | Tag | Moves | Use |
 |---|---|---|
 | `contract-N` (chart default) | on each tested merge of the application | staging, small sites that follow the application |
-| `sha-<commit>` | never | production: pin the build staging checked, roll back to an older one |
+| `sha-<commit>` | never by `images.yml` | pin the build staging checked, roll back to an older one |
+| digest (`@sha256:…`) | never: it is the content | production (`release.channel: production`) |
 
 Kubernetes pulls an image only when a pod starts. The chart pulls `contract-*` tags `Always`, so a
 restart takes the newest build:
@@ -59,6 +60,41 @@ kubectl -n ochocast rollout restart deployment -l app.kubernetes.io/instance=och
 ```
 
 A pinned `sha-` tag is pulled once (`IfNotPresent`). `image.pullPolicy` overrides both.
+
+## Release channels
+
+`release.channel` says which builds an install may run:
+
+- `dev` (default): anything, as above.
+- `staging`: follows `contract-N`, to run each new build before production.
+- `production`: only a released build. The chart refuses to render unless `image.tag` names that
+  build (not `contract-N`), all seven `image.digests` are set, and no component tag is a `contract-`
+  one. Every application image is then pulled by digest, so a restart, a node drain or a scale-out
+  runs the exact image staging ran, never a newer build. A tag can be moved by anyone who can push
+  to the registry; a digest cannot.
+
+The Scaleway SFU worker VMs pull `sfu` and `live-recorder` by tag (the application's boot script
+builds `<registry>/sfu:<tag>`), so they use the release's `sha-` tag, which `images.yml` never
+rebuilds.
+
+The reference GitOps setup (`infra/scaleway/gitops`) runs staging on `staging` and production on
+`production`, with the build in `environments/production/release.yaml`. Releasing a build:
+
+1. Staging runs it (restart staging's Deployments after `contract-N` moved) and its checks pass.
+2. Dispatch `.github/workflows/promote-stable.yml` with its `sha-` tag (Actions, promote-stable,
+   Run workflow). It resolves the seven digests, verifies their signatures, checks production
+   renders with them, and opens a pull request to `main` replacing `release.yaml`, with the
+   previous digests in its description. It changes nothing else.
+3. Review and merge it, then `main` into `production` as for any change: that merge is the release.
+   Argo CD syncs production.
+
+Nothing reaches production before step 3. To roll back, revert the release pull request.
+
+Set up once, before the first run, by an organization admin: a GitHub environment `production`
+with required reviewers (the workflow waits for one; a run without it creates it with none), and a
+GitHub App with contents and pull-requests write on the repository, its ID in the repository
+variable `RELEASE_APP_ID` and its key in the secret `RELEASE_APP_PRIVATE_KEY`. The workflow stops
+without the App: a pull request opened with `GITHUB_TOKEN` would get no checks.
 
 ## When the application needs something new
 

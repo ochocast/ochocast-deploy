@@ -39,6 +39,8 @@ spec:
       releaseName: ochocast-production
       valueFiles:
         - ../../infra/scaleway/gitops/environments/production/values.yaml
+        # The build production runs: written only by .github/workflows/promote-stable.yml.
+        - ../../infra/scaleway/gitops/environments/production/release.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: production

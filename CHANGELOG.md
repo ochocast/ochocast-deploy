@@ -4,6 +4,17 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- Release channels: `release.channel` (`dev` by default, `staging`, `production`) and
+  `image.digests`. A digest-pinned image is pulled as `<registry>/<name>@sha256:…`. With
+  `production` the chart refuses to render unless `image.tag` names a build (not `contract-N`), the
+  seven digests are set, and no component follows a `contract-` tag: a restart can no longer pull a
+  build staging has not run. The reference GitOps production values now read
+  `environments/production/release.yaml` (Argo CD's second value file), written only by the new
+  `promote-stable.yml` workflow: dispatched by hand with a `sha-` build, it resolves the digests,
+  verifies the signatures and opens the release pull request, nothing else. It needs a `production`
+  environment with reviewers and a GitHub App (`docs/versions.md`, "Release channels"). Staging runs on `staging` and still follows `contract-N`.
+  Upgrading a copy of the GitOps setup: add `release.yaml` to the production Application, or keep
+  production on `release.channel: dev` until the first release.
 - FFmpeg workers scale to zero (`transcoding.scaleToZero.enabled`, off by default): a small
   controller, `files/ffmpeg-scaler.py`, starts each worker when its queue holds a job and stops it
   after 10 minutes of an empty queue, as production's serverless containers did. Its Role may only
