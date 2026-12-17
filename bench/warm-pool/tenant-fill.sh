@@ -8,7 +8,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 : "${POOL_DIR:=$here/.pool}"
 export POOL_DIR KUBECONFIG=$POOL_DIR/kubeconfig
 n=${1:?usage: tenant-fill.sh <n>}
-if ! OUT=${FILL_OUT:-} TRACE= "$here/claim.sh" "$n" keep | sed 's/^claim /fill /'; then
+if ! OUT=${FILL_OUT:-} TRACE='' "$here/claim.sh" "$n" keep | sed 's/^claim /fill /'; then
   # A failed fill leaves nothing behind (claim.sh keeps the tenant when told to keep it).
   kubectl -n argocd delete secret cluster-vc-$n --ignore-not-found >/dev/null 2>&1
   kubectl -n argocd delete application ochocast-vc-$n --ignore-not-found --wait=false >/dev/null 2>&1

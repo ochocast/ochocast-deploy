@@ -60,7 +60,9 @@ metrics-server sampling every 10 s, the pool's parts set up in parallel.
 | | runner 1 | runner 2 | runner 3 | median | before (run 50013390612) |
 |---|---|---|---|---|---|
 | pool (`host-up.sh`) | 84.0 | 89.3 | 73.9 | **84** | 87 |
-| claim, empty pool | 85.9 | 75.9 | 76.0 | **76** | 91 |
+| first claim, public images pulled (`cold.sh`) | 77.6 | 98.5 | 92.2 | 92 | 92 |
+| **from nothing to a ready tenant** (`cold.sh`) | 161.6 | 187.8 | 166.1 | **166** | 179 |
+| second claim, empty pool | 85.9 | 75.9 | 76.0 | **76** | 91 |
 | claim, vcluster pre-started | 49.7 | 49.5 | 66.9 | **50** | 78 |
 | fill (off the clock) | 70.6 | 77.7 | 79.0 | 78 | |
 | **hand-over** | **3.5** | **3.4** | **4.2** | **3.5** | |
@@ -69,11 +71,12 @@ Hand-over in detail (runner 1): taken 0.1 s, tenant API 0.6, account created 2.6
 CD Synced/Healthy, site, issuer 2.8, HPAs reading 3.4, **ready 3.5 s**. The account (`kcadm.sh`
 starting a JVM in the Keycloak pod) is two thirds of it.
 
-What the 3.5 s is, and is not: the tenant was deployed before the request, so the hand-over is
-**51×** shorter than a claim from nothing (179 s) and **14×** shorter than a pre-started claim
-(50 s), but the clock **from nothing to the first hand-over** is not shorter: pool + fill + hand-over
-is about 84 + 78 + 3.5 = **165 s** (179 s before). A pool kept filled ahead of demand moves the
-deploy off the customer's clock; it does not make the deploy itself faster.
+What the 3.5 s is, and is not: the tenant was deployed before the request, so a customer waits
+3.5 s instead of 50 s for a pre-started claim, or about 166 s from nothing. That compares a
+hand-over with a deploy; it is not a faster deploy. **From nothing to the first usable tenant is
+about the same as before** (166 s median, 179 s in run 50013390612, within the runners' spread:
+runner 2 took 188 s), plus 3.5 s to hand it over. A pool kept filled ahead of demand moves the
+deploy off the customer's clock; it does not shorten it.
 
 ### GitHub runner, 2026-12-17 (the reference numbers)
 

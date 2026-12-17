@@ -73,16 +73,21 @@ jobs:
       # Built from the application's source and tagged as the chart expects (as chart-e2e does).
       - name: Application images
         run: |
-          docker build -q -t ochocast-frontend:local ochocast-src/frontend
-          docker build -q -t ochocast-backend:local ochocast-src/backend
-          docker build -q -t ochocast-live-recorder:local ochocast-src/liveRecoder
-          docker build -q -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer
-          docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
+          # The five images build in parallel; the step fails if any of them does.
+          build() { docker build -q "$@" >/dev/null || { echo "::error::docker build $*"; return 1; }; }
+          build -t ochocast-frontend:local ochocast-src/frontend &
+          build -t ochocast-backend:local ochocast-src/backend &
+          build -t ochocast-live-recorder:local ochocast-src/liveRecoder &
+          build -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer &
+          build -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer &
+          failed=0
+          for p in $(jobs -p); do wait "$p" || failed=1; done
+          [ "$failed" = 0 ] || exit 1
           app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
-          for i in ochocast-frontend ochocast-backend; do docker tag $i:local ghcr.io/ochocast/ochocast-deploy/$i:$app; done
-          docker tag ochocast-live-recorder:local ghcr.io/ochocast/ochocast-deploy/live-recorder:$app
-          docker tag ochocast-sfu-controlplane:local ghcr.io/ochocast/ochocast-deploy/sfu-controlplane:$app
-          docker tag ochocast-sfu:local ghcr.io/ochocast/ochocast-deploy/sfu:$app
+          for i in ochocast-frontend ochocast-backend; do docker tag "$i:local" "ghcr.io/ochocast/ochocast-deploy/$i:$app"; done
+          docker tag ochocast-live-recorder:local "ghcr.io/ochocast/ochocast-deploy/live-recorder:$app"
+          docker tag ochocast-sfu-controlplane:local "ghcr.io/ochocast/ochocast-deploy/sfu-controlplane:$app"
+          docker tag ochocast-sfu:local "ghcr.io/ochocast/ochocast-deploy/sfu:$app"
       # From nothing: the host cluster, Argo CD and the first claim, every public image pulled.
       - name: Cold (from nothing)
         run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/csv/cold.csv bench/warm-pool/cold.sh

@@ -82,7 +82,7 @@ unset login
 t_login=$(el)
 
 # 4. Ready, checked again (the tenant was ready when it was filled; this proves it still is).
-t_sync= t_site= t_iss= t_hpa=
+t_sync='' t_site='' t_iss='' t_hpa=''
 while :; do
   [ -z "$t_sync" ] && [ "$(kubectl -n argocd get application ochocast-$vc -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null)" = Synced/Healthy ] && t_sync=$(el)
   [ -z "$t_site" ] && [ "$(curl_ -o /dev/null -w '%{http_code}' http://$host/)" = 200 ] && t_site=$(el)
