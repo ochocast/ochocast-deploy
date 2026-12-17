@@ -263,9 +263,12 @@ resource "talos_machine_bootstrap" "this" {
   endpoint             = local.endpoint_ip
 }
 
+# Workers get their configuration as soon as they boot, while the control plane bootstraps: Talos
+# workers wait for the API server and join when it answers (Talos applies every node's configuration
+# before the bootstrap in its own guide). Before, they waited for the bootstrap to finish.
 resource "talos_machine_configuration_apply" "worker" {
   count                       = var.worker_count
-  depends_on                  = [talos_machine_bootstrap.this, scaleway_instance_server.worker]
+  depends_on                  = [scaleway_instance_server.worker]
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.worker.machine_configuration
   config_patches              = [local.ephemeral_patch.worker[count.index]]

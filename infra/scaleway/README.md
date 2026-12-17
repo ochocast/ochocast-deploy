@@ -54,6 +54,14 @@ to `backend.hcl`, and run every `tofu init` below as
    `transcoding.queue.external` values; `backend_keys` and `relay_keys` fill the two queue Secrets
    (step 8). Queues keys reach every queue of their project: for isolation between environments,
    give each one its own project (one apply per project, `environments = ["production"]`).
+
+   **Steps 2 to 4 at the same time:** once the three modules are initialised and their
+   `terraform.tfvars` filled, `infra/scaleway/apply-parallel.sh plan`, read the plans, then
+   `infra/scaleway/apply-parallel.sh apply`. The first time, this runs twice: the first round
+   creates only the cluster's private network (seconds), which `datastores/` needs; the second plans
+   and applies `cluster/`, `datastores/` and `queues/` in parallel, `private_network_id` set from
+   the network. The managed database then starts while the cluster's servers boot, instead of after.
+   Each plan is a file a person reads before it is applied, as with one module at a time.
 5. **SFU support** (only for `sfu.mode=scaleway`), once per environment, each in its own state:
 
    ```bash
@@ -73,7 +81,9 @@ to `backend.hcl`, and run every `tofu init` below as
    CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 ALERT_SLACK_WEBHOOK_URL=... ALERT_HEARTBEAT_URL=...
    infra/scaleway/platform/install.sh` (the CSI key: an IAM application with the Instances and Block
    Storage permission sets on the cluster's project; the alert URLs: docs/operations.md, Monitoring).
-   Back up the Sealed Secrets key as it prints, and send the test alert it prints.
+   The releases install in parallel (each logs to its own file, the script waits for all and shows
+   the log of any that failed). Back up the Sealed Secrets key as it prints, and send the test alert
+   it prints.
 7. **Keycloak.** Nothing to install: the chart runs one Keycloak per environment
    (`oidc.mode: bundled`, its own users), on `<host>/auth`, with the realm imported. Its client
    secret and its `admin` password come from two Secrets you seal in step 8
@@ -83,8 +93,11 @@ to `backend.hcl`, and run every `tofu init` below as
    rule 4). Under Argo CD the chart generates no Secret: seal each one into
    `gitops/environments/<env>/sealed/` (their keys: [`docs/operations.md`](../../docs/operations.md#secrets)).
    The values go from the Terraform outputs (or `openssl`) through `kubeseal` without touching the
-   disk; only the encrypted files are committed. From the repository root, with `KUBECONFIG` set,
-   for each environment:
+   disk; only the encrypted files are committed. `infra/scaleway/gitops/seal-secrets.sh staging production`
+   does all of the block below for both environments (it asks for the SMTP account, fetches the
+   controller's certificate once, skips `sfu-controlplane` without an SFU support state, and stops
+   at the first missing Terraform output). By hand, from the repository root, with `KUBECONFIG`
+   set, for each environment:
 
    ```bash
    ENV=staging                                   # then again with ENV=production
