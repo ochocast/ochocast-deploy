@@ -4,6 +4,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- `docs/deployment-guide.md`: the full path to production on Scaleway, from the template pull
+  requests to merge and the GitHub and Scaleway settings, through the 10 install steps and the
+  proofs to run before users, to releases, operations, troubleshooting and the migration of the
+  current production. Documentation only; the chart is unchanged.
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
