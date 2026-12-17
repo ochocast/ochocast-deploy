@@ -178,14 +178,20 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres/init-keycloak-db.sh:/docker-entrypoint-initdb.d/init-keycloak-db.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ochocast -d ochocast"]
-      interval: 5s
-      retries: 30
+      # Over TCP, as the other services connect: during the first start, the entrypoint runs the init
+      # scripts on a temporary server that listens on the socket only, then restarts it.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ochocast -d ochocast"]
+      # Every 2 s, so that the services waiting for it start soon after it is ready (start_interval
+      # would need Docker Engine 25). Unhealthy after 150 s of failures, as before.
+      interval: 2s
+      retries: 75
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3.5@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
+    # The pinned Keycloak with its build step done once (keycloak/Dockerfile): each start skips it.
+    build: ./keycloak
+    image: ochocast-keycloak:local
     restart: unless-stopped
-    command: ["start", "--import-realm"]
+    command: ["start", "--optimized", "--import-realm"]
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -236,7 +242,11 @@ services:
         EOF
         # Each bucket takes several storage volumes on its first write: the default limit (8 volumes of
         # 30 GB) runs out at the second bucket. Volumes are created as data grows, never preallocated.
-        exec weed server -dir=/data -s3 -s3.port=9000 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=1024 -volume.max=1000
+        # One master: Hashicorp Raft bootstraps it as leader at once. The default Raft waits about
+        # 16 s for an election on every start, and the backend waits for the buckets. Existing data
+        # volumes keep working (and do again without these two flags).
+        exec weed server -dir=/data -s3 -s3.port=9000 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=1024 -volume.max=1000 \
+          -master.raftHashicorp -master.raftBootstrap
     volumes:
       - s3_data:/data
 
@@ -248,10 +258,18 @@ services:
     command:
       - |
         sh_() { echo "$$1" | weed shell -master=s3:9333 -filer=s3:8888 2>/dev/null; }
-        for b in media miniature profile-picture branding; do
-          until sh_ "s3.bucket.list" | grep -qE "(^|[[:space:]])$$b[[:space:]]+size:"; do
-            sh_ "s3.bucket.create -name $$b" >/dev/null; sleep 2
+        # The S3 API starts last, once the filer serves. A "weed shell" run against a filer still
+        # starting can hang 60 s.
+        until nc -z s3 9000 2>/dev/null; do sleep 0.2; done
+        # Each round creates every bucket still missing, then lists them again.
+        while :; do
+          list=$$(sh_ "s3.bucket.list") missing=
+          for b in media miniature profile-picture branding; do
+            echo "$$list" | grep -qE "(^|[[:space:]])$$b[[:space:]]+size:" || missing="$$missing $$b"
           done
+          [ -z "$$missing" ] && break
+          for b in $$missing; do sh_ "s3.bucket.create -name $$b" >/dev/null; done
+          sleep 0.5
         done
         echo "buckets ready"
 

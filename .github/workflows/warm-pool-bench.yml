@@ -1,0 +1,95 @@
+name: warm-pool-bench
+
+# Times the warm-pool prototype (bench/warm-pool) on a GitHub runner: the platform from nothing
+# (cold.sh), then claims on that pool, alternating an empty pool and a pre-started virtual cluster
+# (run.sh). Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
+# gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3
+# Add -f trace=true for claim.sh's timeline of pods, metrics and HPAs (TRACE=1); it adds API calls to each claim.
+on:
+  push:
+    branches: [perf/warm-pool-prototype]
+    paths: [bench/warm-pool/**, .github/workflows/warm-pool-bench.yml]
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: Branch, tag or commit of ochocast/ochocast to build the images from
+        default: main
+      rounds:
+        description: Rounds of run.sh (each is one empty-pool claim and one pre-started claim)
+        default: "3"
+      trace:
+        description: Log when each pod, metric and HPA value first appears (TRACE=1)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-pool-bench
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      POOL_DIR: ${{ github.workspace }}/../pool
+      TIMEOUT: "900"
+      TRACE: ${{ inputs.trace && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ochocast/ochocast
+          ref: ${{ inputs.app_ref || 'main' }}
+          path: ochocast-src
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Tools and disk
+        run: |
+          sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
+          sudo chmod +x /usr/local/bin/k3d
+          # Room for the images: the runner's preinstalled SDKs are not used here.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          {
+            echo "## Machine"
+            echo "- $(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GB RAM, $(df -h / | awk 'NR==2{print $4}') disk free"
+            echo "- application: ochocast/ochocast $(git -C ochocast-src log -1 --format='%h %cs')"
+          } >>"$GITHUB_STEP_SUMMARY"
+      # Built from the application's source and tagged as the chart expects (as chart-e2e does).
+      - name: Application images
+        run: |
+          docker build -q -t ochocast-frontend:local ochocast-src/frontend
+          docker build -q -t ochocast-backend:local ochocast-src/backend
+          docker build -q -t ochocast-live-recorder:local ochocast-src/liveRecoder
+          docker build -q -t ochocast-sfu-controlplane:local -f ochocast-src/sfuServer/Dockerfile.controlplane ochocast-src/sfuServer
+          docker build -q -t ochocast-sfu:local -f ochocast-src/sfuServer/Dockerfile.sfu ochocast-src/sfuServer
+          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' charts/ochocast/Chart.yaml)
+          for i in ochocast-frontend ochocast-backend; do docker tag $i:local ghcr.io/ochocast/ochocast-deploy/$i:$app; done
+          docker tag ochocast-live-recorder:local ghcr.io/ochocast/ochocast-deploy/live-recorder:$app
+          docker tag ochocast-sfu-controlplane:local ghcr.io/ochocast/ochocast-deploy/sfu-controlplane:$app
+          docker tag ochocast-sfu:local ghcr.io/ochocast/ochocast-deploy/sfu:$app
+      # From nothing: the host cluster, Argo CD and the first claim, every public image pulled.
+      - name: Cold (from nothing)
+        run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/cold.csv bench/warm-pool/cold.sh
+      - name: Claims on the pool
+        run: OUT=$RUNNER_TEMP/claims.csv bench/warm-pool/run.sh ${{ inputs.rounds || '3' }} 10
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo "## From nothing (s)"
+            echo "host_up,first_claim,total"; cat "$RUNNER_TEMP/cold.csv" 2>/dev/null
+            echo; echo "## Claims (s)"
+            echo "n,mode,api,sec,app,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/claims.csv" 2>/dev/null
+          } | sed 's/^\(.*,.*\)$/    \1/' >>"$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP"/*.csv 2>/dev/null || true
+      - name: State on failure
+        if: failure()
+        run: |
+          export KUBECONFIG=$POOL_DIR/kubeconfig
+          kubectl get pods -A -o wide || true
+          kubectl -n argocd get applications -o wide || true
+          free -g; df -h /
