@@ -463,6 +463,23 @@ transcoding:
     # message, or jobs merely late are duplicated. 0 = (maxReceiveCount + 1) x visibilityTimeoutSeconds
     # (23400 s, 6.5 h, by default).
     redispatchAfterSeconds: 0
+  # -- Scale-to-zero of the FFmpeg workers (files/ffmpeg-scaler.py). A small controller reads the depth
+  # of each queue every pollSeconds and scales each worker's Deployment: up to its replicas when a job
+  # waits or is being encoded, down to 0 once its queue has stayed empty for cooldownSeconds. Off by
+  # default. When on, the chart no longer renders the workers' replicas (the controller owns them):
+  # give Argo CD ignoreDifferences on /spec/replicas of the three Deployments, as
+  # infra/scaleway/gitops/applications.yaml does. The first job after an idle period waits for a
+  # worker to start (image pull, then the worker's readiness). Needs a queue key allowed to call
+  # GetQueueAttributes: the relays' key, which their ochocast_queue_up metric already uses.
+  scaleToZero:
+    enabled: false
+    pollSeconds: 15
+    # -- Seconds a queue must stay empty (nothing waiting, nothing in flight) before its worker stops.
+    # Well above the queue's counting lag (SQS counts are approximate for about a minute).
+    cooldownSeconds: 600
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 64Mi }
   # -- Pulls a job from the queue and posts it to the worker next to it (files/queue-relay.py).
   relay:
     image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
@@ -645,7 +662,8 @@ metrics:
     labels: {}
     interval: 30s
   prometheusRule:
-    # -- Alerts: component down, backups failing or late, volumes filling up, SFU workers at the maximum.
+    # -- Alerts: component down, backups failing or late, volumes filling up, SFU workers at the maximum,
+    # transcoding jobs failing, and monitors that yield no metrics (docs/operations.md, Monitoring).
     enabled: false
 nodeSelector: {}
 tolerations: []

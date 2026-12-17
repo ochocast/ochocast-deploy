@@ -70,10 +70,10 @@ to `backend.hcl`, and run every `tofu init` below as
    IP of whichever node runs them, so every node address is allowed. Re-apply after adding or
    replacing nodes.
 6. **Platform.** From the repository root: `ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml CSI_SCW_ACCESS_KEY=...
-   CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 infra/scaleway/platform/install.sh` (the CSI key: an
-   IAM application with the Instances and Block Storage permission sets on the cluster's project).
-   Back up the Sealed Secrets key as it prints. Route the alerts: Alertmanager's receivers in
-   `platform/monitoring-values.yaml`.
+   CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... MONITORING=1 ALERT_SLACK_WEBHOOK_URL=... ALERT_HEARTBEAT_URL=...
+   infra/scaleway/platform/install.sh` (the CSI key: an IAM application with the Instances and Block
+   Storage permission sets on the cluster's project; the alert URLs: docs/operations.md, Monitoring).
+   Back up the Sealed Secrets key as it prints, and send the test alert it prints.
 7. **Keycloak.** Nothing to install: the chart runs one Keycloak per environment
    (`oidc.mode: bundled`, its own users), on `<host>/auth`, with the realm imported. Its client
    secret and its `admin` password come from two Secrets you seal in step 8

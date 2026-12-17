@@ -1,0 +1,46 @@
+# One pool tenant's virtual cluster (vcluster chart 0.38.0). claim.sh adds the per-tenant
+# exportKubeConfig.server and proxy SAN, so the host's Argo CD reaches it at its Service.
+controlPlane:
+  distro:
+    k8s:
+      controllerManager:
+        # vcluster runs the HPA controller every 60 s (pkg/k8s/k8s.go); Kubernetes' default is 15 s.
+        # At 60 s a new tenant's HPAs first act about a minute after they exist, and the backend's
+        # (one pod, minimum two) a minute after that.
+        extraArgs: ["--horizontal-pod-autoscaler-sync-period=15s"]
+  statefulSet:
+    # The open-source build (the default image carries the optional paid modules, turned off).
+    image:
+      repository: loft-sh/vcluster-oss
+  coredns:
+    # The tenant's pods reach the site's public names (*.ochocast.test) through the host's Traefik,
+    # replicated below as default/host-traefik, as tests/k3d.sh does for one site.
+    overwriteConfig: |
+      .:1053 {
+          errors
+          health
+          ready
+          rewrite name regex (.*)\.ochocast\.test host-traefik.default.svc.cluster.local answer auto
+          kubernetes cluster.local in-addr.arpa ip6.arpa {
+              pods insecure
+              fallthrough in-addr.arpa ip6.arpa
+          }
+          forward . /etc/resolv.conf
+          cache 30
+          loop
+          loadbalance
+      }
+networking:
+  replicateServices:
+    fromHost:
+      - from: kube-system/traefik
+        to: default/host-traefik
+sync:
+  toHost:
+    # The host's Traefik serves the tenant's site.
+    ingresses:
+      enabled: true
+integrations:
+  # The tenant's HPAs read pod CPU from the host's metrics-server.
+  metricsServer:
+    enabled: true

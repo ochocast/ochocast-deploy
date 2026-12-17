@@ -1,0 +1,45 @@
+# Values of one pool tenant (bench/warm-pool/README.md). The ApplicationSet sets "host" per tenant.
+# Shape of tests/k3d.sh: two backends sharing the chat through Redis, the SFU control plane and its
+# workers in the cluster, the recorder; one Keycloak, no TURN relay. Frontend and backend autoscale.
+# Argo CD renders with "helm template": every Secret is created at claim time and named here.
+ingress:
+  className: traefik
+  tls: { enabled: false }
+objectStorage:
+  region: us-east-1
+  partChecksum: etag
+  existingSecret: ochocast-s3
+image:
+  # The images are imported into the pool's nodes ahead of time: never pull them.
+  pullPolicy: IfNotPresent
+frontend:
+  autoscaling: { enabled: true }
+backend:
+  autoscaling: { enabled: true }
+redis:
+  mode: bundled
+postgresql:
+  bundled:
+    existingSecret: ochocast-postgresql    # keys: password, postgresPassword, keycloakPassword
+oidc:
+  existingSecret: ochocast-oidc            # key: clientSecret
+  bundled:
+    registrationAllowed: true
+    replicas: 1
+    # Pool tuning: the chart's Keycloak with its build step done (keycloak/Dockerfile), so that it does
+    # not rebuild itself at each start, and room for the JVM's start (the chart's limit is 1 CPU).
+    image: ochocast-keycloak-pool:local
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits: { cpu: "2", memory: 1Gi }
+    existingSecret: ochocast-keycloak      # key: adminPassword
+recorder:
+  enabled: true
+  sharedSecret: { existingSecret: recording-shared-secret }   # key: secret
+sfu:
+  mode: kubernetes
+  controlToken: { existingSecret: sfu-control-token }         # key: token
+  webhookSecret: { existingSecret: sfu-webhook-secret }       # key: secret
+  kubernetes:
+    autoscaling: { maxReplicas: 1 }
+    drainTimeoutSeconds: 300

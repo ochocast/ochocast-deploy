@@ -1,0 +1,158 @@
+{{- if and .Values.transcoding.enabled .Values.transcoding.scaleToZero.enabled }}
+{{- $t := .Values.transcoding -}}
+{{- $s := $t.scaleToZero -}}
+{{- $full := include "ochocast.fullname" . -}}
+{{- $name := printf "%s-ffmpeg-scaler" $full -}}
+{{- $specs := list (dict "mode" "transcode" "w" $t.worker) -}}
+{{- if include "ochocast.merge.enabled" . }}{{ $specs = append $specs (dict "mode" "merge" "w" $t.merge) }}{{ end -}}
+{{- if include "ochocast.render.enabled" . }}{{ $specs = append $specs (dict "mode" "render" "w" $t.render) }}{{ end -}}
+{{- $workers := list -}}
+{{- $deployments := list -}}
+{{- range $specs }}
+{{- $d := printf "%s-ffmpeg-%s" $full .mode -}}
+{{- $deployments = append $deployments $d -}}
+{{- $workers = append $workers (dict "deployment" $d "queue_url" (include "ochocast.queue.url" (dict "root" $ "queue" .mode)) "dead_letter_url" (include "ochocast.queue.deadLetterUrl" (dict "root" $ "queue" .mode)) "replicas" (int .w.replicas)) -}}
+{{- end -}}
+# Scales the FFmpeg workers between 0 and their replicas from the depth of their queues
+# (files/ffmpeg-scaler.py). Its account may only read and change the scale of these Deployments.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ffmpeg-scaler
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ffmpeg-scaler
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: {{ toJson $deployments }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ffmpeg-scaler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ffmpeg-scaler
+data:
+  ffmpeg-scaler.py: |
+    {{- .Files.Get "files/ffmpeg-scaler.py" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ochocast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ffmpeg-scaler
+spec:
+  replicas: 1
+  # One controller at a time: two would race on the same scales.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "ochocast.selectorLabels" (dict "root" . "component" "ffmpeg-scaler") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ochocast.selectorLabels" (dict "root" . "component" "ffmpeg-scaler") | nindent 8 }}
+      annotations:
+        checksum/script: {{ .Files.Get "files/ffmpeg-scaler.py" | sha256sum }}
+    spec:
+      {{- include "ochocast.podSecurity" (dict "root" . "fsGroup" 65534) | nindent 6 }}
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      containers:
+        - name: scaler
+          image: {{ $t.relay.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/scaler/ffmpeg-scaler.py"]
+          env:
+            - name: NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: WORKERS
+              value: {{ toJson $workers | quote }}
+            - name: QUEUE_REGION
+              value: {{ include "ochocast.queue.region" . | quote }}
+            - name: QUEUE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.queue.relaySecretName" . }}
+                  key: accessKey
+            - name: QUEUE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ochocast.queue.relaySecretName" . }}
+                  key: secretKey
+            - name: POLL_SECONDS
+              value: {{ $s.pollSeconds | int | quote }}
+            - name: COOLDOWN_SECONDS
+              value: {{ $s.cooldownSeconds | int | quote }}
+            - name: METRICS_PORT
+              value: "9100"
+            {{- if include "ochocast.queue.bundled" . }}
+            - name: QUEUE_CA_FILE
+              value: /etc/ochocast-internal-ca/ca.crt
+            {{- else if .Values.trustedCA.configMap }}
+            - name: QUEUE_CA_FILE
+              value: /etc/ochocast-ca/ca.crt
+            {{- end }}
+          ports:
+            - { name: scaler-metrics, containerPort: 9100 }
+          readinessProbe:
+            httpGet: { path: /health, port: scaler-metrics }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: scaler-metrics }
+            periodSeconds: 30
+            failureThreshold: 3
+          {{- include "ochocast.containerSecurity" (dict "root" . "user" 65534 "readOnly" true) | nindent 10 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - { name: scaler, mountPath: /scaler, readOnly: true }
+            {{- if include "ochocast.queue.bundled" . }}
+            - { name: internal-ca, mountPath: /etc/ochocast-internal-ca, readOnly: true }
+            {{- else }}
+            {{- include "ochocast.trustedCA.mount" . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: scaler
+          configMap:
+            name: {{ $name }}
+        {{- if include "ochocast.queue.bundled" . }}
+        - name: internal-ca
+          secret:
+            secretName: {{ include "ochocast.internalTLS.secretName" . }}
+            items:
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- include "ochocast.trustedCA.volume" . | nindent 8 }}
+      {{- include "ochocast.scheduling" . | nindent 6 }}
+{{- end }}

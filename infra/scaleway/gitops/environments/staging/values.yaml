@@ -88,6 +88,10 @@ transcoding:
       transcodeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-transcode-dead
       mergeDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-merge-dead
       renderDeadLetterQueueUrl: https://sqs.mnq.fr-par.scaleway.com/project-00000000-0000-0000-0000-000000000000/ochocast-staging-render-dead
+  # Workers at 0 while their queue stays empty for 10 minutes, as production's serverless containers
+  # (files/ffmpeg-scaler.py). Argo CD ignores their replicas (applications.yaml).
+  scaleToZero:
+    enabled: true
   worker:
     nodeSelector: { ochocast.io/media: "true" }
     resources:

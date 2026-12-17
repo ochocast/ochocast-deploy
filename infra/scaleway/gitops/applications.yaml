@@ -48,12 +48,28 @@ spec:
     automated: { prune: true, selfHeal: true }
     syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
   # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled): Argo CD
-  # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
+  # must not put it back to the 0 it renders during a batch. The FFmpeg workers are scaled by theirs
+  # (transcoding.scaleToZero), and the chart renders no replicas for them. tests/chart.sh checks the names.
   ignoreDifferences:
     - group: apps
       kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-production-transcript
+      namespace: production
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-production-ffmpeg-transcode
+      namespace: production
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-production-ffmpeg-merge
+      namespace: production
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-production-ffmpeg-render
       namespace: production
 ---
 apiVersion: argoproj.io/v1alpha1
@@ -98,10 +114,26 @@ spec:
     automated: { prune: true, selfHeal: true }
     syncOptions: [CreateNamespace=true, RespectIgnoreDifferences=true]
   # The subtitle worker is scaled between 0 and 1 by its controller (transcription.enabled): Argo CD
-  # must not put it back to the 0 it renders during a batch. tests/chart.sh checks the name.
+  # must not put it back to the 0 it renders during a batch. The FFmpeg workers are scaled by theirs
+  # (transcoding.scaleToZero), and the chart renders no replicas for them. tests/chart.sh checks the names.
   ignoreDifferences:
     - group: apps
       kind: StatefulSet
       jsonPointers: [/spec/replicas]
       name: ochocast-staging-transcript
+      namespace: staging
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-staging-ffmpeg-transcode
+      namespace: staging
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-staging-ffmpeg-merge
+      namespace: staging
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+      name: ochocast-staging-ffmpeg-render
       namespace: staging

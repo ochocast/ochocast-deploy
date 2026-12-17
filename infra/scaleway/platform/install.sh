@@ -6,13 +6,19 @@
 # Let's Encrypt issuer and the private CA of the environments' internal HTTPS.
 # Usage: ACME_EMAIL=you@example.org KUBECONFIG=~/.kube/ochocast.yaml \
 #        CSI_SCW_ACCESS_KEY=... CSI_SCW_SECRET_KEY=... CSI_SCW_PROJECT_ID=... [CSI_SCW_ZONE=fr-par-1] \
-#        [MONITORING=1] ./install.sh
+#        [MONITORING=1 ALERT_SLACK_WEBHOOK_URL=... [ALERT_HEARTBEAT_URL=...]] ./install.sh
 # The CSI key needs the Instances and Block Storage permission sets on the cluster's project.
+# MONITORING=1 needs somewhere to send the alerts (alerting-values.sh): ALERT_SLACK_WEBHOOK_URL, or
+# ALERT_ROUTING=none to install Prometheus with alerts nobody receives (they show in Alertmanager only).
 set -euo pipefail
 : "${ACME_EMAIL:?set ACME_EMAIL, the contact address Let's Encrypt uses}"
 : "${CSI_SCW_ACCESS_KEY:?set CSI_SCW_ACCESS_KEY (Scaleway API key for the CSI driver)}"
 : "${CSI_SCW_SECRET_KEY:?set CSI_SCW_SECRET_KEY}"
 : "${CSI_SCW_PROJECT_ID:?set CSI_SCW_PROJECT_ID (the cluster's project)}"
+if [ -n "${MONITORING:-}" ] && [ -z "${ALERT_SLACK_WEBHOOK_URL:-}" ] && [ "${ALERT_ROUTING:-}" != none ]; then
+  echo "MONITORING=1: set ALERT_SLACK_WEBHOOK_URL (where alerts go), or ALERT_ROUTING=none to send them nowhere" >&2
+  exit 1
+fi
 cd "$(dirname "$0")"
 
 TRAEFIK_CHART=41.6.1
@@ -25,11 +31,19 @@ ARGOCD_VERSION=v3.2.6
 
 helm repo add traefik https://traefik.github.io/charts >/dev/null
 helm repo add jetstack https://charts.jetstack.io >/dev/null
-helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets >/dev/null
+helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets >/dev/null
 helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null
 helm repo add scaleway https://helm.scw.cloud/ >/dev/null
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
 helm repo update >/dev/null
+
+# Talos enforces Pod Security "baseline" in every namespace. These three need host access: Traefik
+# (hostNetwork, ports 80/443), the CSI node plugin (privileged, mounts volumes) and node-exporter
+# (host network and PID). Everything else stays at baseline.
+for ns in traefik scaleway-csi monitoring; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl label namespace "$ns" pod-security.kubernetes.io/enforce=privileged --overwrite >/dev/null
+done
 
 # No cloud load balancer: Traefik listens on 80/443 of every node (hostNetwork), and redirects
 # HTTP to HTTPS (Let's Encrypt follows the redirect for its HTTP-01 checks).
@@ -55,8 +69,25 @@ helm upgrade --install scaleway-csi scaleway/scaleway-csi -n scaleway-csi \
   --version "$SCALEWAY_CSI_CHART" -f scaleway-csi-values.yaml --wait
 
 if [ -n "${MONITORING:-}" ]; then
+  kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+  alerting=()
+  if [ -n "${ALERT_SLACK_WEBHOOK_URL:-}" ]; then
+    # The receivers' URLs go into a Secret through files, never on a command line or in the values.
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/receivers"
+    (umask 077
+     printf %s "$ALERT_SLACK_WEBHOOK_URL" >"$work/receivers/slack-webhook-url"
+     if [ -n "${ALERT_HEARTBEAT_URL:-}" ]; then printf %s "$ALERT_HEARTBEAT_URL" >"$work/receivers/heartbeat-url"; fi)
+    kubectl -n monitoring create secret generic alertmanager-receivers --from-file="$work/receivers" \
+      --dry-run=client -o yaml | kubectl apply -f -
+    ./alerting-values.sh >"$work/alerting-values.yaml"
+    alerting=(-f "$work/alerting-values.yaml")
+    [ -n "${ALERT_HEARTBEAT_URL:-}" ] \
+      || echo "No ALERT_HEARTBEAT_URL: nobody will know if Prometheus or Alertmanager stops." >&2
+  fi
   helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack -n monitoring \
-    --create-namespace --version "$KUBE_PROMETHEUS_STACK_CHART" -f monitoring-values.yaml --wait --timeout 15m
+    --version "$KUBE_PROMETHEUS_STACK_CHART" -f monitoring-values.yaml ${alerting[@]+"${alerting[@]}"} --wait --timeout 15m
 fi
 
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
@@ -71,3 +102,9 @@ echo
 echo "Platform ready. Back up the Sealed Secrets key now (you need it to restore the cluster):"
 echo "  kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml"
 echo "  (store it encrypted, outside Git)"
+if [ -n "${ALERT_SLACK_WEBHOOK_URL:-}" ]; then
+  echo "Check that alerts reach you (a test alert, resolved after 5 minutes):"
+  echo "  kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- \\"
+  echo "    amtool alert add OchocastTestAlert severity=warning --annotation=summary='Test alert, please ignore' \\"
+  echo "    --alertmanager.url=http://localhost:9093"
+fi
