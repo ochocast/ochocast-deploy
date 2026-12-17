@@ -24,7 +24,9 @@ k3d cluster delete ochocast-pool && docker rm -f ochocast-pool-registry   # remo
 
 On a GitHub runner (4 vCPU, 16 GB, free for this public repository), the workflow
 `.github/workflows/warm-pool-bench.yml` runs `cold.sh` then `run.sh` and writes the results to the run's
-summary: `gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3`. Add
+summary. A push to the branch runs it on three runners at once (one round each, their own pool
+names, results merged in one summary); by hand:
+`gh workflow run warm-pool-bench.yml --ref perf/warm-pool-handover -f runners=3 -f rounds=1`. Add
 `-f trace=true` (or `TRACE=1` for `claim.sh`) to log when each pod, metric and HPA value first
 appears; it adds API calls to every claim, so traced runs are not the reference numbers.
 

@@ -45,11 +45,13 @@ release() {
 trap release EXIT
 
 # 2. The tenant's API, through a port-forward on a free local port (as claim.sh).
+# The port-forward is restarted if it stops (kubectl ends it on some stream errors).
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("",0));print(s.getsockname()[1])')
-kubectl -n $ns port-forward svc/$vc $port:443 >/dev/null 2>&1 & pf=$!
+start_pf() { kubectl -n $ns port-forward svc/$vc $port:443 >>"$POOL_DIR/handover-$n.pf.log" 2>&1 & pf=$!; }
+start_pf
 kubectl -n $ns get secret vc-$vc -o jsonpath='{.data.config}' | base64 -d \
   | sed "s#server: .*#server: https://localhost:$port#" >"$vk"
-v() { kubectl --kubeconfig "$vk" "$@"; }
+v() { kill -0 "$pf" 2>/dev/null || { start_pf; sleep 0.3; }; kubectl --kubeconfig "$vk" "$@"; }
 until v get --raw /readyz >/dev/null 2>&1; do
   python3 -c "import sys; sys.exit(0 if $(el) > $TIMEOUT else 1)" && { echo "TIMEOUT: tenant API"; exit 1; }
   sleep 0.1
@@ -57,13 +59,15 @@ done
 t_api=$(el)
 
 # 3. The customer's first account, made by kcadm.sh inside the Keycloak pod (the admin API is not
-# public, and the admin password stays in the pod), then a login with it on the public realm.
+# public, and the admin password stays in the pod), then a login with it on the public realm. The exec
+# goes to the pod's copy on the host (vcluster names it <pod>-x-<namespace>-x-<vcluster>), not through
+# the port-forward.
 curl_() { curl -s --max-time 5 --resolve "$host:80:127.0.0.1" "$@"; }
 kc=http://$host/auth
 kpod=$(v -n ochocast get pod -l app.kubernetes.io/component=keycloak --field-selector=status.phase=Running \
   -o jsonpath='{.items[0].metadata.name}')
 user_pw=$(openssl rand -hex 24)
-printf '%s\n' "$user_pw" | v -n ochocast exec -i "$kpod" -c keycloak -- bash -c 'read -r pw
+printf '%s\n' "$user_pw" | kubectl -n $ns exec -i "$kpod-x-ochocast-x-$vc" -c keycloak -- bash -c 'read -r pw
   exec /opt/keycloak/bin/kcadm.sh create users -r ochocast --no-config --server http://localhost:8080/auth \
     --realm master --user admin --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" -s username=owner -s enabled=true \
     -s email=owner@'"$host"' -s emailVerified=true -s firstName=Tenant -s lastName=Owner \
@@ -90,7 +94,8 @@ while :; do
   fi
   [ -n "$t_sync" ] && [ -n "$t_site" ] && [ -n "$t_iss" ] && [ -n "$t_hpa" ] && break
   if python3 -c "import sys; sys.exit(0 if $(el) > $TIMEOUT else 1)"; then
-    echo "TIMEOUT after $TIMEOUT s: synced=$t_sync site=$t_site issuer=$t_iss hpa=$t_hpa"; exit 1
+    echo "TIMEOUT after $TIMEOUT s: synced=$t_sync site=$t_site issuer=$t_iss hpa=$t_hpa"
+    v -n ochocast get hpa 2>&1 | head -5; tail -5 "$POOL_DIR/handover-$n.pf.log"; exit 1
   fi
   sleep 0.2
 done
