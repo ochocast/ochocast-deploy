@@ -4,10 +4,10 @@ name: warm-pool-bench
 # (cold.sh), then claims on that pool, alternating an empty pool and a pre-started virtual cluster
 # (run.sh). Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
 # gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3
-# A push to perf/warm-pool-trace runs one round with TRACE=1 (claim.sh's timeline of pods, metrics, HPAs).
+# Add -f trace=true for claim.sh's timeline of pods, metrics and HPAs (TRACE=1); it adds API calls to each claim.
 on:
   push:
-    branches: [perf/warm-pool-prototype, perf/warm-pool-trace]
+    branches: [perf/warm-pool-prototype]
     paths: [bench/warm-pool/**, .github/workflows/warm-pool-bench.yml]
   workflow_dispatch:
     inputs:
@@ -17,6 +17,10 @@ on:
       rounds:
         description: Rounds of run.sh (each is one empty-pool claim and one pre-started claim)
         default: "3"
+      trace:
+        description: Log when each pod, metric and HPA value first appears (TRACE=1)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +36,7 @@ jobs:
     env:
       POOL_DIR: ${{ github.workspace }}/../pool
       TIMEOUT: "900"
-      TRACE: ${{ github.ref_name == 'perf/warm-pool-trace' && '1' || '' }}
+      TRACE: ${{ inputs.trace && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +75,7 @@ jobs:
       - name: Cold (from nothing)
         run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/cold.csv bench/warm-pool/cold.sh
       - name: Claims on the pool
-        run: OUT=$RUNNER_TEMP/claims.csv bench/warm-pool/run.sh ${{ inputs.rounds || (github.ref_name == 'perf/warm-pool-trace' && '1') || '3' }} 10
+        run: OUT=$RUNNER_TEMP/claims.csv bench/warm-pool/run.sh ${{ inputs.rounds || '3' }} 10
       - name: Results
         if: always()
         run: |
