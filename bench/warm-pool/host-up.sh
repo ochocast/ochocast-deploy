@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Warms the pool: a k3d host cluster with what every tenant shares, done once, off the claim's clock.
-# - k3d (k3s: Traefik, metrics-server, local-path storage) and a local OCI registry for the chart;
+# - k3d (k3s: Traefik, local-path storage) and a local OCI registry for the chart, metrics-server from
+#   the chart install.sh pins;
 # - the application's images imported into the node (they are private on ghcr.io);
 # - Argo CD at the version infra/scaleway/platform/install.sh pins, with an ApplicationSet that gives
 #   every cluster labelled ochocast.io/pool-tenant=true its own copy of the chart;
-# - one throwaway claim, so that every public image (vcluster, Postgres, Keycloak...) is on the node.
+# - every public image a tenant runs (vcluster, PostgreSQL, Valkey...) pulled on the node.
+# These run in parallel after the cluster exists.
 # Usage: bench/warm-pool/host-up.sh   (k3d, kubectl, helm, docker; host ports 80 and 5055 free)
 # Prints the time of each stage. The kubeconfig is written to $POOL_DIR (never your ~/.kube/config).
 set -euo pipefail
@@ -15,6 +17,7 @@ mkdir -p "$POOL_DIR"
 export KUBECONFIG=$POOL_DIR/kubeconfig
 cluster=ochocast-pool registry=ochocast-pool-registry
 ARGOCD_VERSION=$(sed -n 's/^ARGOCD_VERSION=//p' "$repo/infra/scaleway/platform/install.sh")
+METRICS_SERVER_CHART=$(sed -n 's/^METRICS_SERVER_CHART=//p' "$repo/infra/scaleway/platform/install.sh")
 VCLUSTER_CHART=0.38.0
 app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$repo/charts/ochocast/Chart.yaml")
 chart_version=$(sed -n 's/^version: //p' "$repo/charts/ochocast/Chart.yaml")
@@ -22,36 +25,68 @@ now() { python3 -c 'import time;print(time.time())'; }
 t0=$(now)
 stage() { printf '%7.1f s  %s\n' "$(python3 -c "print($(now)-$t0)")" "$1"; }
 
+# k3s's own metrics-server is replaced by the chart install.sh pins (as on Scaleway), sampling every
+# 10 s instead of 15 s: an HPA shows a value sooner after a pod starts.
 k3d cluster create $cluster -p "80:80@loadbalancer" --registry-create "$registry:0.0.0.0:5055" --wait \
+  --k3s-arg "--disable=metrics-server@server:0" \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false >"$POOL_DIR/k3d.log" 2>&1
 k3d kubeconfig get $cluster >"$KUBECONFIG"
 stage "k3d cluster and registry"
 
+# The rest is independent: each part runs in the background and prints its own line when done.
 for i in ochocast-frontend ochocast-backend live-recorder sfu-controlplane sfu; do
   docker image inspect "ghcr.io/ochocast/ochocast-deploy/$i:$app" >/dev/null
 done
-k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app \
-  >"$POOL_DIR/import.log" 2>&1
-docker build -q -t ochocast-keycloak-pool:local "$here/keycloak" >/dev/null
-k3d image import -c $cluster ochocast-keycloak-pool:local >>"$POOL_DIR/import.log" 2>&1
-stage "application images imported ($app), Keycloak built for the pool"
-
-helm package "$repo/charts/ochocast" -d "$POOL_DIR" >/dev/null
-helm push "$POOL_DIR/ochocast-$chart_version.tgz" oci://localhost:5055/charts --plain-http >/dev/null 2>&1
-[ -f "$POOL_DIR/vcluster-$VCLUSTER_CHART.tgz" ] \
-  || helm pull --repo https://charts.loft.sh vcluster --version $VCLUSTER_CHART -d "$POOL_DIR"
-stage "chart $chart_version in the pool's registry"
-
-kubectl create namespace argocd >/dev/null
-kubectl apply -n argocd --server-side \
-  -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml" >/dev/null
-# Pool tuning: look at the Git/Helm sources every 20 s instead of 3 min (a claim never waits for it:
-# a new cluster Secret creates its Application at once).
-kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"timeout.reconciliation":"20s"}}' >/dev/null
-kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=5m >/dev/null
-kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m >/dev/null
-kubectl -n argocd rollout status deploy/argocd-applicationset-controller --timeout=5m >/dev/null
-stage "Argo CD $ARGOCD_VERSION"
+images() {
+  k3d image import -c $cluster ghcr.io/ochocast/ochocast-deploy/{ochocast-frontend,ochocast-backend,live-recorder,sfu-controlplane,sfu}:$app \
+    >"$POOL_DIR/import.log" 2>&1
+  docker build -q -t ochocast-keycloak-pool:local "$here/keycloak" >/dev/null
+  k3d image import -c $cluster ochocast-keycloak-pool:local >>"$POOL_DIR/import.log" 2>&1
+  stage "application images imported ($app), Keycloak built for the pool"
+}
+charts() {
+  helm package "$repo/charts/ochocast" -d "$POOL_DIR" >/dev/null
+  helm push "$POOL_DIR/ochocast-$chart_version.tgz" oci://localhost:5055/charts --plain-http >/dev/null 2>&1
+  [ -f "$POOL_DIR/vcluster-$VCLUSTER_CHART.tgz" ] \
+    || helm pull --repo https://charts.loft.sh vcluster --version $VCLUSTER_CHART -d "$POOL_DIR"
+  stage "chart $chart_version in the pool's registry"
+}
+# Every public image a tenant runs, pulled on the node now rather than during the first claim.
+prepull() {
+  local s3 img
+  s3=$(sed -n 's/^ *image: \(chrislusf\/seaweedfs.*\)$/\1/p' "$repo/compose/docker-compose.yml" | head -1)
+  for img in $( { helm template vc "$POOL_DIR/vcluster-$VCLUSTER_CHART.tgz" -f "$here/vcluster-values.yaml"
+                  helm template ochocast "$repo/charts/ochocast" -f "$here/tenant-values.yaml" --set host=t.ochocast.test \
+                    --set objectStorage.endpoint=http://s3.t.ochocast.test --set sfu.kubernetes.host=sfu.t.ochocast.test
+                } | sed -n 's/^ *image: "*\([^"]*\)"*$/\1/p' | grep -vE '^(ghcr.io/ochocast/|ochocast-keycloak-pool)' | sort -u) "$s3"; do
+    docker exec k3d-$cluster-server-0 crictl pull "$img" >>"$POOL_DIR/prepull.log" 2>&1 &
+  done
+  wait
+  stage "public images pulled on the node"
+}
+argocd() {
+  helm upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
+    --version "$METRICS_SERVER_CHART" -n kube-system --set 'args={--kubelet-insecure-tls,--metric-resolution=10s}' \
+    >"$POOL_DIR/metrics-server.log" 2>&1
+  kubectl create namespace argocd >/dev/null
+  kubectl apply -n argocd --server-side \
+    -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml" >/dev/null
+  # Pool tuning: look at the Git/Helm sources every 20 s instead of 3 min (a claim never waits for it:
+  # a new cluster Secret creates its Application at once).
+  kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"timeout.reconciliation":"20s"}}' >/dev/null
+  kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=5m >/dev/null
+  kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m >/dev/null
+  kubectl -n argocd rollout status deploy/argocd-applicationset-controller --timeout=5m >/dev/null
+  kubectl -n kube-system rollout status deploy/metrics-server --timeout=5m >/dev/null
+  stage "Argo CD $ARGOCD_VERSION, metrics-server $METRICS_SERVER_CHART"
+}
+images & p1=$!
+argocd & p2=$!
+charts   # seconds; the pre-pull reads the vcluster chart it fetches
+prepull & p3=$!
+fail=
+for p in $p1 $p2 $p3; do wait $p || fail=1; done
+[ -z "$fail" ] || { echo "the pool failed: see $POOL_DIR/*.log"; exit 1; }
 
 values=$(sed 's/^/            /' "$here/tenant-values.yaml")
 kubectl apply -f - >/dev/null <<EOF

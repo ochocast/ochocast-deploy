@@ -2,8 +2,9 @@ name: warm-pool-bench
 
 # Times the warm-pool prototype (bench/warm-pool) on a GitHub runner: the platform from nothing
 # (cold.sh), then claims on that pool, alternating an empty pool, a pre-started virtual cluster and a
-# tenant deployed ahead and handed over (run.sh). Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
-# gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f rounds=3
+# tenant deployed ahead and handed over (run.sh). Each runner (3 by default, in parallel) builds its
+# own pool and runs one round; a last job puts every runner's rows in one summary. Results go to the run's summary. Runs on pushes to the prototype's branch or by hand:
+# gh workflow run warm-pool-bench.yml --ref perf/warm-pool-prototype -f runners=3
 # Add -f trace=true for claim.sh's timeline of pods, metrics and HPAs (TRACE=1); it adds API calls to each claim.
 on:
   push:
@@ -14,9 +15,14 @@ on:
       app_ref:
         description: Branch, tag or commit of ochocast/ochocast to build the images from
         default: main
-      rounds:
-        description: "Rounds of run.sh (each: one empty-pool claim, one pre-started claim, one handover)"
+      runners:
+        description: Runners in parallel, each with its own pool
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
         default: "3"
+      rounds:
+        description: "Rounds of run.sh per runner (each: one empty-pool claim, one pre-started claim, one handover)"
+        default: "1"
       trace:
         description: Log when each pod, metric and HPA value first appears (TRACE=1)
         type: boolean
@@ -26,12 +32,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: warm-pool-bench
+  group: warm-pool-bench-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   bench:
+    name: bench (runner ${{ matrix.runner }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners == '1' && '[1]' || inputs.runners == '2' && '[1,2]' || inputs.runners == '4' && '[1,2,3,4]' || inputs.runners == '5' && '[1,2,3,4,5]' || '[1,2,3]') }}
     timeout-minutes: 180
     env:
       POOL_DIR: ${{ github.workspace }}/../pool
@@ -51,6 +62,7 @@ jobs:
         run: |
           sudo curl -sSLo /usr/local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
           sudo chmod +x /usr/local/bin/k3d
+          mkdir -p "$RUNNER_TEMP/csv"
           # Room for the images: the runner's preinstalled SDKs are not used here.
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           {
@@ -73,23 +85,22 @@ jobs:
           docker tag ochocast-sfu:local ghcr.io/ochocast/ochocast-deploy/sfu:$app
       # From nothing: the host cluster, Argo CD and the first claim, every public image pulled.
       - name: Cold (from nothing)
-        run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/cold.csv bench/warm-pool/cold.sh
+        run: COLD_POOL_DIR=$POOL_DIR OUT=$RUNNER_TEMP/csv/cold.csv bench/warm-pool/cold.sh
       - name: Claims on the pool
-        run: OUT=$RUNNER_TEMP/claims.csv HANDOVER_OUT=$RUNNER_TEMP/handover.csv FILL_OUT=$RUNNER_TEMP/fill.csv bench/warm-pool/run.sh ${{ inputs.rounds || '3' }} 10
+        run: OUT=$RUNNER_TEMP/csv/claims.csv HANDOVER_OUT=$RUNNER_TEMP/csv/handover.csv FILL_OUT=$RUNNER_TEMP/csv/fill.csv bench/warm-pool/run.sh ${{ inputs.rounds || '1' }} $((10 * ${{ matrix.runner }}))
+      # Each row starts with the runner's number: the runners are different machines.
       - name: Results
         if: always()
         run: |
-          {
-            echo "## From nothing (s)"
-            echo "host_up,first_claim,total"; cat "$RUNNER_TEMP/cold.csv" 2>/dev/null
-            echo; echo "## Claims (s)"
-            echo "n,mode,api,sec,app,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/claims.csv" 2>/dev/null
-            echo; echo "## Handovers of a tenant deployed ahead (s)"
-            echo "n,claimed,api,account,login,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/handover.csv" 2>/dev/null
-            echo; echo "## Fills (the deploy before a handover, as claim.sh on an empty pool, s)"
-            echo "n,mode,api,sec,app,sync,site,issuer,hpa,ready"; cat "$RUNNER_TEMP/fill.csv" 2>/dev/null
-          } | sed 's/^\(.*,.*\)$/    \1/' >>"$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP"/*.csv 2>/dev/null || true
+          mkdir -p results
+          for f in "$RUNNER_TEMP"/csv/*.csv; do [ -f "$f" ] && sed 's/^/${{ matrix.runner }},/' "$f" >"results/${{ matrix.runner }}-$(basename "$f")"; done
+          cat results/*.csv 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-${{ matrix.runner }}
+          path: results/
+          if-no-files-found: ignore
       - name: State on failure
         if: failure()
         run: |
@@ -97,3 +108,24 @@ jobs:
           kubectl get pods -A -o wide || true
           kubectl -n argocd get applications -o wide || true
           free -g; df -h /
+
+  summary:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: results
+      - name: Summary
+        run: |
+          rows() { echo "$2"; cat results/*-"$1" 2>/dev/null | sort -t, -k1,1n -k2,2n; }
+          {
+            echo "## From nothing (s)"; rows cold.csv "runner,host_up,first_claim,total"
+            echo; echo "## Claims (s)"; rows claims.csv "runner,n,mode,api,sec,app,sync,site,issuer,hpa,ready"
+            echo; echo "## Handovers of a tenant deployed ahead (s)"; rows handover.csv "runner,n,claimed,api,account,login,sync,site,issuer,hpa,ready"
+            echo; echo "## Fills (the deploy before a handover, as claim.sh on an empty pool, s)"; rows fill.csv "runner,n,mode,api,sec,app,sync,site,issuer,hpa,ready"
+          } | sed 's/^\(.*,.*\)$/    \1/' >>"$GITHUB_STEP_SUMMARY"
