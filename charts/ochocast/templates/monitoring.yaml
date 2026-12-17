@@ -54,7 +54,8 @@ spec:
 {{- if .Values.transcoding.enabled }}
 ---
 # The queue relay next to each FFmpeg worker (files/queue-relay.py): messages relayed, errors, and the
-# depths of the job queues and their dead-letter queues.
+# depths of the job queues and their dead-letter queues. With transcoding.scaleToZero, also the
+# scaler (files/ffmpeg-scaler.py), which gives the same depths while no worker runs.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -68,11 +69,16 @@ spec:
   selector:
     matchExpressions:
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge, ffmpeg-render] }
+      - { key: app.kubernetes.io/component, operator: In, values: [ffmpeg-transcode, ffmpeg-merge, ffmpeg-render{{ if .Values.transcoding.scaleToZero.enabled }}, ffmpeg-scaler{{ end }}] }
   podMetricsEndpoints:
     - port: relay-metrics
       path: /metrics
       interval: {{ $m.serviceMonitor.interval }}
+    {{- if .Values.transcoding.scaleToZero.enabled }}
+    - port: scaler-metrics
+      path: /metrics
+      interval: {{ $m.serviceMonitor.interval }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- if $m.prometheusRule.enabled }}
@@ -122,7 +128,9 @@ spec:
         {{- $sources := list }}
         {{- if eq .Values.oidc.mode "bundled" }}{{ $sources = append $sources (dict "name" "keycloak" "expr" (printf "up{namespace=%q, job=%q}" $ns (printf "%s-keycloak" $full))) }}{{ end }}
         {{- if eq .Values.sfu.mode "scaleway" }}{{ $sources = append $sources (dict "name" "sfu-controlplane" "expr" (printf "up{namespace=%q, job=%q}" $ns (printf "%s-sfu-controlplane" $full))) }}{{ end }}
-        {{- if .Values.transcoding.enabled }}{{ $sources = append $sources (dict "name" "queue-relay" "expr" (printf "ochocast_queue_up{namespace=%q, pod=~%q}" $ns (printf "%s-ffmpeg-.*" $full))) }}{{ end }}
+        {{- /* Workers scaled to zero have no relay: the scaler, always running, is then the source. */}}
+        {{- if and .Values.transcoding.enabled .Values.transcoding.scaleToZero.enabled }}{{ $sources = append $sources (dict "name" "ffmpeg-scaler" "expr" (printf "ochocast_queue_up{namespace=%q, pod=~%q}" $ns (printf "%s-ffmpeg-scaler-.*" $full))) }}
+        {{- else if .Values.transcoding.enabled }}{{ $sources = append $sources (dict "name" "queue-relay" "expr" (printf "ochocast_queue_up{namespace=%q, pod=~%q}" $ns (printf "%s-ffmpeg-.*" $full))) }}{{ end }}
         # A monitor Prometheus does not select yields no series, and the alerts built on it stay silent.
         {{- range $sources }}
         - alert: OchocastMetricsMissing
@@ -160,7 +168,8 @@ spec:
             description: "New lives and viewers share busy workers. Raise sfu.kubernetes.autoscaling.maxReplicas (and open the UDP ports it needs)."
         {{- end }}
         {{- if .Values.transcoding.enabled }}
-        # From the queue relays' metrics (PodMonitor <release>-queue-relay, metrics.serviceMonitor.enabled).
+        # From the queue relays' metrics (PodMonitor <release>-queue-relay, metrics.serviceMonitor.enabled),
+        # and the scaler's with transcoding.scaleToZero: its pod name matches <release>-ffmpeg-.* too.
         - alert: OchocastJobsDeadLettered
           expr: max by (queue) (ochocast_queue_messages{namespace="{{ $ns }}", pod=~"{{ $full }}-ffmpeg-.*", kind="dead_letter"}) > 0
           for: 5m
@@ -181,5 +190,13 @@ spec:
           annotations:
             summary: "Ochocast cannot read the depth of the {{ "{{ $labels.queue }}" }} queue"
             description: "GetQueueAttributes fails, so failed jobs would go unnoticed. Give the queue key that permission, or check the dead-letter queue URLs (transcoding.queue.external)."
+        {{- if .Values.transcoding.scaleToZero.enabled }}
+        - alert: OchocastScalerCannotScale
+          expr: sum by (pod) (increase(ochocast_scaler_errors_total{namespace="{{ $ns }}", pod=~"{{ $full }}-ffmpeg-scaler-.*", stage="kubernetes"}[15m])) > 3
+          labels: { severity: warning }
+          annotations:
+            summary: "The Ochocast FFmpeg scaler cannot change the workers' scale"
+            description: "More than 3 failed Kubernetes API calls in 15 minutes: jobs may wait with no worker. Check its Role (deployments/scale) and kubectl -n {{ $ns }} logs deploy/{{ $full }}-ffmpeg-scaler; scale a worker by hand meanwhile."
+        {{- end }}
         {{- end }}
 {{- end }}

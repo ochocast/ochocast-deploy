@@ -3,6 +3,7 @@
 - files/queue-relay.py: takes jobs from an SQS query API over HTTPS, posts them to a worker, then
   deletes the message (200, 4xx) or makes it visible again soon (5xx, no answer).
 - files/worker-control.py: checks the token and scales a StatefulSet through the Kubernetes API.
+- files/ffmpeg-scaler.py: scales each FFmpeg worker between 0 and its replicas from its queue's depth.
 
 usage: tests/scripts.sh (renders the chart for the certificate, then runs this file)
 Needs Python 3.11+ only. TLS_DIR holds ca.crt, tls.crt and tls.key from the rendered chart.
@@ -61,6 +62,7 @@ class FakeQueue(BaseHTTPRequestHandler):
     deleted = []
     retried = []
     authorizations = []
+    depths = {}        # queue name -> (waiting, in flight), or "error" (HTTP 500); overrides the above
 
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -82,9 +84,17 @@ class FakeQueue(BaseHTTPRequestHandler):
         elif action == "GetQueueAttributes":
             asked = sorted(v[0] for k, v in form.items() if k.startswith("AttributeName."))
             assert asked == ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"], asked
-            visible = FakeQueue.dead if form["QueueUrl"][0].endswith("-dead") else len(FakeQueue.messages)
+            name = form["QueueUrl"][0].rsplit("/", 1)[-1]
+            visible = FakeQueue.dead if name.endswith("-dead") else len(FakeQueue.messages)
+            in_flight = 0
+            if FakeQueue.depths.get(name) == "error":
+                self.send_response(500)
+                self.end_headers()
+                return
+            if name in FakeQueue.depths:
+                visible, in_flight = FakeQueue.depths[name]
             attrs = "".join(f"<Attribute><Name>{n}</Name><Value>{v}</Value></Attribute>"
-                            for n, v in (("ApproximateNumberOfMessages", visible), ("ApproximateNumberOfMessagesNotVisible", 0)))
+                            for n, v in (("ApproximateNumberOfMessages", visible), ("ApproximateNumberOfMessagesNotVisible", in_flight)))
             out = (f"<GetQueueAttributesResponse {ns}><GetQueueAttributesResult>{attrs}</GetQueueAttributesResult>"
                    "</GetQueueAttributesResponse>")
         elif action == "ChangeMessageVisibility":
@@ -124,19 +134,48 @@ class FakeWorker(BaseHTTPRequestHandler):
 
 
 class FakeKubernetes(BaseHTTPRequestHandler):
-    patches = []
+    """The scale subresource: GET gives the replicas stored for the path (0 by default), PATCH sets them."""
+    patches = []       # (path, authorization, content type, body, time)
+    gets = []          # (path, authorization)
+    scales = {}        # path -> replicas
 
-    def do_PATCH(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        FakeKubernetes.patches.append((self.path, self.headers["Authorization"], self.headers["Content-Type"], body))
-        data = json.dumps({"kind": "Scale", "spec": body["spec"]}).encode()
+    def answer(self, replicas):
+        data = json.dumps({"kind": "Scale", "spec": {"replicas": replicas}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def do_GET(self):
+        FakeKubernetes.gets.append((self.path, self.headers["Authorization"]))
+        self.answer(FakeKubernetes.scales.get(self.path, 0))
+
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeKubernetes.patches.append((self.path, self.headers["Authorization"], self.headers["Content-Type"], body,
+                                       time.monotonic()))
+        FakeKubernetes.scales[self.path] = body["spec"]["replicas"]
+        self.answer(body["spec"]["replicas"])
+
     def log_message(self, *_):
         pass
+
+
+def service_account(tmp):
+    """A ServiceAccount directory: token "sa-token" and the CA of the fake Kubernetes API."""
+    sa = os.path.join(tmp, "sa")
+    os.makedirs(sa, exist_ok=True)
+    with open(f"{sa}/token", "w") as f:
+        f.write("sa-token\n")
+    with open(f"{TLS}/ca.crt") as src, open(f"{sa}/ca.crt", "w") as dst:
+        dst.write(src.read())
+    return sa
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def script_env(tmp, **extra):
@@ -211,13 +250,9 @@ class QueueRelay(unittest.TestCase):
 class WorkerControl(unittest.TestCase):
     def test_scales_the_worker_with_a_valid_token_only(self):
         tmp = os.environ["TMP_DIR"]
+        FakeKubernetes.patches[:] = []
         api = tls_server(FakeKubernetes)
-        sa = os.path.join(tmp, "sa")
-        os.makedirs(sa, exist_ok=True)
-        with open(f"{sa}/token", "w") as f:
-            f.write("sa-token\n")
-        with open(f"{TLS}/ca.crt") as src, open(f"{sa}/ca.crt", "w") as dst:
-            dst.write(src.read())
+        sa = service_account(tmp)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -257,12 +292,126 @@ class WorkerControl(unittest.TestCase):
             control.communicate(timeout=10)
             api.shutdown()
         self.assertEqual(len(FakeKubernetes.patches), 2)
-        path, auth, ctype, body = FakeKubernetes.patches[0]
+        path, auth, ctype, body, _ = FakeKubernetes.patches[0]
         self.assertEqual(path, f"/apis/apps/v1/namespaces/ns/statefulsets/{RELEASE}-transcript/scale")
         self.assertEqual(auth, "Bearer sa-token")
         self.assertEqual(ctype, "application/merge-patch+json")
         self.assertEqual(body, {"spec": {"replicas": 1}})
         self.assertEqual(FakeKubernetes.patches[1][3], {"spec": {"replicas": 0}})
+
+
+class FFmpegScaler(unittest.TestCase):
+    POLL, COOLDOWN = 0.2, 1.5
+
+    def path(self, mode):
+        return f"/apis/apps/v1/namespaces/ns/deployments/{RELEASE}-ffmpeg-{mode}/scale"
+
+    def patches(self, mode):
+        return [(p[3]["spec"]["replicas"], p[4]) for p in FakeKubernetes.patches if p[0] == self.path(mode)]
+
+    def wait(self, check, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if check():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def env(self, queue_port, api_port, workers, **extra):
+        return script_env(
+            os.environ["TMP_DIR"], NAMESPACE="ns", WORKERS=json.dumps(workers),
+            QUEUE_REGION="elasticmq", QUEUE_ACCESS_KEY="AK", QUEUE_SECRET_KEY="SK", QUEUE_CA_FILE=f"{TLS}/ca.crt",
+            # A name of the chart's certificate, which the fake API serves.
+            KUBERNETES_SERVICE_HOST=f"{RELEASE}-transcript-control", KUBERNETES_SERVICE_PORT=str(api_port),
+            SERVICEACCOUNT_DIR=service_account(os.environ["TMP_DIR"]),
+            POLL_SECONDS=str(self.POLL), COOLDOWN_SECONDS=str(self.COOLDOWN), **extra)
+
+    def test_scales_each_worker_from_its_queue(self):
+        queue, api = tls_server(FakeQueue), tls_server(FakeKubernetes)
+        FakeKubernetes.patches[:], FakeKubernetes.gets[:] = [], []
+        FakeQueue.dead = 3
+        base = f"https://{RELEASE}-queue:{queue.server_address[1]}/000000000000"
+        workers = [{"deployment": f"{RELEASE}-ffmpeg-{m}", "queue_url": f"{base}/{m}", "replicas": r,
+                    "dead_letter_url": f"{base}/{m}-dead" if m == "transcode" else ""}
+                   for m, r in (("transcode", 2), ("merge", 1), ("render", 1))]
+        # transcode: idle at 0 with jobs waiting. merge: running a job (in flight). render: running, idle.
+        FakeKubernetes.scales.update({self.path("transcode"): 0, self.path("merge"): 1, self.path("render"): 1})
+        FakeQueue.depths.update({"transcode": (2, 0), "merge": (0, 1), "render": (0, 0)})
+        metrics_port = free_port()
+        scaler = subprocess.Popen([sys.executable, "-u", f"{FILES}/ffmpeg-scaler.py"],
+                                  env=self.env(queue.server_address[1], api.server_address[1], workers,
+                                               METRICS_PORT=str(metrics_port)),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        started = time.monotonic()
+        try:
+            # Jobs waiting: up to the worker's replicas (2), not 1.
+            self.assertTrue(self.wait(lambda: self.patches("transcode")), "transcode never scaled up")
+            self.assertEqual(self.patches("transcode")[0][0], 2)
+            # Idle render: stopped only after a full cooldown from the start (a restart never stops at once).
+            self.assertTrue(self.wait(lambda: self.patches("render")), "render never scaled down")
+            replicas, at = self.patches("render")[0]
+            self.assertEqual(replicas, 0)
+            self.assertGreaterEqual(at - started, self.COOLDOWN - self.POLL)
+
+            # Transcode empties, then gets a job back before the cooldown ends: the cooldown starts again.
+            FakeQueue.depths["transcode"] = (0, 0)
+            t0 = time.monotonic()
+            time.sleep(self.COOLDOWN * 0.6)
+            FakeQueue.depths["transcode"] = (1, 0)
+            time.sleep(self.POLL * 3)
+            FakeQueue.depths["transcode"] = (0, 0)
+            t1 = time.monotonic()
+            self.assertTrue(self.wait(lambda: len(self.patches("transcode")) == 2), "transcode never scaled down")
+            replicas, at = self.patches("transcode")[1]
+            self.assertEqual(replicas, 0)
+            self.assertGreater(at - t0, self.COOLDOWN + self.POLL, "a reading above 0 must restart the cooldown")
+            self.assertGreaterEqual(at - t1, self.COOLDOWN - 2 * self.POLL)
+
+            # Merge's queue stops answering: its worker is held, whatever the cooldown.
+            FakeQueue.depths["merge"] = "error"
+            time.sleep(self.COOLDOWN + 4 * self.POLL)
+            with urllib.request.urlopen(f"http://127.0.0.1:{metrics_port}/metrics", timeout=10) as response:
+                scraped = response.read().decode()
+            with urllib.request.urlopen(f"http://127.0.0.1:{metrics_port}/health", timeout=10) as response:
+                self.assertEqual(response.status, 200)
+        finally:
+            scaler.terminate()
+            out = scaler.communicate(timeout=30)[0]
+            queue.shutdown()
+            api.shutdown()
+            FakeQueue.depths.clear()
+            FakeQueue.dead = 0
+        self.assertEqual(scaler.returncode, 0, out)
+        # Merge, busy then unreadable, was never touched; nothing patched without a change.
+        self.assertEqual(self.patches("merge"), [], out)
+        self.assertEqual([r for r, _ in self.patches("transcode")], [2, 0], out)
+        self.assertEqual([r for r, _ in self.patches("render")], [0], out)
+        self.assertTrue(all(p[1] == "Bearer sa-token" and p[2] == "application/merge-patch+json"
+                            for p in FakeKubernetes.patches))
+        self.assertTrue(all(g[0] in {self.path(m) for m in ("transcode", "merge", "render")} and g[1] == "Bearer sa-token"
+                            for g in FakeKubernetes.gets))
+        for line in ('ochocast_queue_up{queue="transcode"} 1',
+                     'ochocast_queue_up{queue="merge"} 0',
+                     'ochocast_queue_messages{queue="transcode",kind="main"} 0',
+                     'ochocast_queue_messages{queue="transcode",kind="dead_letter"} 3',
+                     'ochocast_queue_messages_in_flight{queue="render",kind="main"} 0',
+                     f'ochocast_scaler_replicas{{queue="transcode",deployment="{RELEASE}-ffmpeg-transcode"}} 0',
+                     f'ochocast_scaler_replicas{{queue="merge",deployment="{RELEASE}-ffmpeg-merge"}} 1',
+                     'ochocast_scaler_scaled_total{direction="up"} 1',
+                     'ochocast_scaler_scaled_total{direction="down"} 2',
+                     'ochocast_scaler_errors_total{stage="kubernetes"} 0'):
+            self.assertIn(line + "\n", scraped, scraped)
+        self.assertNotIn('ochocast_queue_messages{queue="merge"', scraped, "an unread queue has no depth")
+
+    def test_refuses_a_worker_it_could_not_start(self):
+        base = "https://q.example.org/1"
+        for workers, error in (
+                ([{"deployment": "d", "queue_url": f"{base}/transcode", "replicas": 0}], "needs replicas of 1 or more"),
+                ([{"deployment": "d", "queue_url": "http://q.example.org/1/t", "replicas": 1}], "must be https")):
+            run = subprocess.run([sys.executable, f"{FILES}/ffmpeg-scaler.py"], env=self.env(1, 1, workers),
+                                 capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(error, run.stderr)
 
 
 def postgres_bin():

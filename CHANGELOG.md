@@ -4,6 +4,13 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
+- FFmpeg workers scale to zero (`transcoding.scaleToZero.enabled`, off by default): a small
+  controller, `files/ffmpeg-scaler.py`, starts each worker when its queue holds a job and stops it
+  after 10 minutes of an empty queue, as production's serverless containers did. Its Role may only
+  scale the three worker Deployments. With it on, the chart renders no replicas for them, and the
+  reference GitOps environments turn it on with Argo CD `ignoreDifferences` on their replicas. The
+  queue alerts read its metrics while no worker runs; new alert `OchocastScalerCannotScale`.
+  Tested against a fake queue and Kubernetes API (`tests/scripts.sh`) and with promtool.
 - Monitoring, found on the first Scaleway cluster (2026-12-16):
   - Prometheus ignored the chart's queue-relay PodMonitor: the platform's
     `monitoring-values.yaml` let it select ServiceMonitors and rules of any label, not PodMonitors,

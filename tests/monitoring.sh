@@ -27,7 +27,12 @@ helm template t charts/ochocast -f charts/ochocast/examples/values-scaleway.yaml
   >"$tmp/chart.yaml"
 # The PrometheusRule's spec is a Prometheus rule file.
 awk 'BEGIN{RS="\n---\n"} /\nkind: PrometheusRule\n/' "$tmp/chart.yaml" | sed -n '/^spec:$/,$p' | sed '1d; s/^  //' >"$tmp/rules.yaml"
-cp tests/monitoring/rules-test.yaml "$tmp/"
+# The same with transcoding.scaleToZero: the scaler replaces the relays as the queue metrics' source.
+helm template t charts/ochocast -f charts/ochocast/examples/values-scaleway.yaml --set postgresql.mode=bundled \
+  --set transcoding.enabled=true --set transcoding.scaleToZero.enabled=true --set metrics.serviceMonitor.enabled=true \
+  --set metrics.prometheusRule.enabled=true \
+  | awk 'BEGIN{RS="\n---\n"} /\nkind: PrometheusRule\n/' | sed -n '/^spec:$/,$p' | sed '1d; s/^  //' >"$tmp/rules-scale-to-zero.yaml"
+cp tests/monitoring/rules-test.yaml tests/monitoring/rules-test-scale-to-zero.yaml "$tmp/"
 
 echo "== kube-prometheus-stack $kps_version with the platform values"
 ALERT_SLACK_WEBHOOK_URL=set ALERT_HEARTBEAT_URL=set $platform/alerting-values.sh >"$tmp/alerting-values.yaml"
@@ -45,6 +50,10 @@ else bad "promtool check rules"; cat "$tmp/check.log"; fi
 if docker run --rm -v "$tmp:/w" -w /w --entrypoint promtool "$prom_image" test rules rules-test.yaml >"$tmp/test.log" 2>&1; then
   ok "component down ignores components scaled to zero; missing metrics alert after 15 minutes"
 else bad "promtool test rules"; cat "$tmp/test.log"; fi
+if docker run --rm -v "$tmp:/w" -w /w --entrypoint promtool "$prom_image" check rules rules-scale-to-zero.yaml >"$tmp/check.log" 2>&1 \
+  && docker run --rm -v "$tmp:/w" -w /w --entrypoint promtool "$prom_image" test rules rules-test-scale-to-zero.yaml >"$tmp/test.log" 2>&1; then
+  ok "scale-to-zero: queue alerts read the scaler while the workers are at 0; scaler failures alert"
+else bad "promtool scale-to-zero rules"; cat "$tmp/check.log" "$tmp/test.log"; fi
 
 prometheus=$(awk 'BEGIN{RS="\n---\n"} /\nkind: Prometheus\n/' "$tmp/kps.yaml")
 for s in serviceMonitorSelector podMonitorSelector probeSelector scrapeConfigSelector ruleSelector; do
