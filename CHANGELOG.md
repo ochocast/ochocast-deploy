@@ -4,17 +4,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
 
 ## Unreleased
 
-- Compose starts faster from empty volumes once images are built: the backend is ready in about
-  17 s instead of 41 s and the whole platform in about 34 s instead of 48 s (medians of 5 runs
-  alternated with `main` on a busy machine, `bench/deploy.sh`, see `bench/README.md`). Keycloak,
-  now the last service ready, starts about 5 s faster. SeaweedFS bootstraps its single master at
-  once (`-master.raftHashicorp -master.raftBootstrap`) instead of waiting about 16 s for a Raft
-  election on every start; existing data volumes keep working. `s3-init` waits for the S3 port
-  before creating buckets (with the faster start, a `weed shell` run against a filer still starting
-  could hang 60 s) and creates every missing bucket in each round. Keycloak is built once
-  (`compose/keycloak/Dockerfile`, then `start --optimized`) instead of at every start. Postgres is
-  checked over TCP every 2 s, so the services that wait for it start sooner. A first deploy is
-  unchanged: the application's image builds and downloads dominate it.
+- `compose-e2e`, `media-compose-e2e`, `live-e2e` and `chart-e2e` get a `timeout-minutes` (20, 15,
+  15, 30), about three times their usual length, like `media-e2e` (45). A hung job held its run and
+  its runner for GitHub's 6 h default: on 2026-12-15 `compose-e2e` hung in `tests/compose.sh` for
+  over 25 min. `chart-e2e`'s 30 covers building its images; the tests are unchanged.
 - The `images` workflow's `e2e` job pulls each image's linux/amd64 manifest by digest. Pulled by
   its tag (a two-platform index with attestations), the image never reached the k3d nodes with
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
