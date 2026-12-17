@@ -137,6 +137,8 @@ resource "scaleway_rdb_privilege" "keycloak" {
 resource "scaleway_object_bucket" "env" {
   for_each = local.buckets
   name     = "${var.bucket_prefix}-${each.key}"
+  # false: a destroy fails on a bucket that still holds files. See "Tear down" in ../README.md.
+  force_destroy = var.force_destroy
 
   cors_rule {
     allowed_origins = [var.public_urls[each.value.environment]]

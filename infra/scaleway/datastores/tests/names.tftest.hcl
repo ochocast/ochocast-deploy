@@ -49,3 +49,22 @@ run "refuses_environment_without_public_url" {
   }
   expect_failures = [scaleway_object_bucket.env]
 }
+
+run "buckets_keep_their_files_by_default" {
+  command = plan
+  assert {
+    condition     = alltrue([for b in scaleway_object_bucket.env : b.force_destroy == false])
+    error_message = "a destroy must not delete media files unless a person sets force_destroy"
+  }
+}
+
+run "force_destroy_reaches_every_bucket" {
+  command = plan
+  variables {
+    force_destroy = true
+  }
+  assert {
+    condition     = alltrue([for b in scaleway_object_bucket.env : b.force_destroy])
+    error_message = "force_destroy = true must apply to all eight buckets"
+  }
+}

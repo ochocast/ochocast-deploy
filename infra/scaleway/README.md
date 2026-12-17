@@ -223,6 +223,49 @@ Every root module stores its state in an S3 bucket (`backend "s3" {}`, settings 
 kubeconfig, database passwords and storage keys: keep the bucket private and versioned, and give
 its key only to the people who apply.
 
+## Tear down
+
+A person runs every step ([`AGENTS.md`](../../AGENTS.md#rules), rule 3): it deletes data that no
+backup brings back. Two things outlive a plain `tofu destroy` and keep billing: the Block Storage
+volumes the CSI driver created for PersistentVolumeClaims (no module holds them), and the SFU workers
+the control plane created. A bucket that still holds files also refuses to be destroyed. Hence the
+order below. Show each `plan -destroy` to the people who approve before applying it.
+
+1. **Empty the cluster, while it is reachable** (from an address in `admin_cidrs`):
+
+   ```bash
+   export KUBECONFIG=~/.kube/ochocast.yaml
+   kubectl delete -f infra/scaleway/gitops/applications.yaml   # Argo CD stops recreating them
+   kubectl delete namespace production staging monitoring --ignore-not-found   # their PVCs go too
+   kubectl get pv                                               # repeat until it lists nothing
+   ```
+
+   `scw-bssd`, the default StorageClass, deletes a claim's volume with it. A volume of
+   `scw-bssd-retain` stays: delete it in the console once you no longer need it. Keep the
+   `scaleway-csi` namespace until `kubectl get pv` is empty: its driver deletes the volumes.
+2. **SFU workers** (`sfu.mode=scaleway`), in the SFU project: `scw instance server list tags=sfu-worker`
+   must list nothing. Terminate any left with `scw instance server terminate <id> with-ip=true with-block=true`:
+   a worker still running keeps its security group (step 3) in use.
+3. **Destroy each module, in reverse order of the install**, each time
+   `tofu plan -destroy -out=destroy.tfplan` with the variables given at the install, then
+   `tofu apply destroy.tfplan`:
+   - `sfu-support`, once per workspace (`tofu workspace select production`, then `staging`), with
+     `-var environment=<env> -var turn_dns_name=turn` as in step 5;
+   - `queues`: with `sqs_already_activated = false`, this also deactivates Queues in the project;
+   - `datastores`: first `tofu plan -var force_destroy=true -out=force.tfplan` and apply it (it changes
+     only the eight buckets), then the destroy plan with `-var force_destroy=true`, which deletes every
+     file. The database's automatic backups go with the database: export what you keep first
+     ([operations](../../docs/operations.md#backups));
+   - `cluster`: from an address outside `admin_cidrs`, add `-refresh=false` to the plan.
+4. **What the install made by hand:** the CSI IAM application of step 6 (with its key), the Talos
+   image and its snapshot of step 1, and, last, the state bucket with every object version
+   (`aws s3api list-object-versions` then `delete-objects`, or the console). Delete the bucket only once
+   `tofu state list` is empty in every module and workspace: it is what lets you run a destroy again.
+5. **Check** (read only, an AI agent may run it), in every zone used: `scw instance server list`,
+   `scw block volume list`, `scw block snapshot list`, `scw instance ip list`, `scw rdb instance list`,
+   `scw rdb backup list`, `scw object bucket list`, `scw iam application list`. A `pvc-*` volume left
+   means step 1 was skipped: delete it in the console.
+
 ## Choices you can change
 
 - `cni = "none"` in `cluster/` then install Cilium or Calico, if you need NetworkPolicy. Not with
