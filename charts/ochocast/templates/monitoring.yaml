@@ -92,9 +92,12 @@ spec:
     - name: ochocast.{{ $ns }}.{{ .Release.Name }}
       rules:
         - alert: OchocastComponentDown
+          # Only components meant to run: the transcription server scales to 0 between batches.
           expr: |
-            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment=~"{{ $full }}-.*"} == 0
-            or kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset=~"{{ $full }}-.*"} == 0
+            (kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment=~"{{ $full }}-.*"} == 0
+              and on (namespace, deployment) kube_deployment_spec_replicas{namespace="{{ $ns }}", deployment=~"{{ $full }}-.*"} > 0)
+            or (kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset=~"{{ $full }}-.*"} == 0
+              and on (namespace, statefulset) kube_statefulset_replicas{namespace="{{ $ns }}", statefulset=~"{{ $full }}-.*"} > 0)
           for: 5m
           labels: { severity: critical }
           annotations:
@@ -115,6 +118,22 @@ spec:
           annotations:
             summary: "Volume {{ "{{ $labels.persistentvolumeclaim }}" }} is more than 85% full"
             description: "Grow the PersistentVolumeClaim (its StorageClass must allow expansion) before it fills up."
+        {{- if $m.serviceMonitor.enabled }}
+        {{- $sources := list }}
+        {{- if eq .Values.oidc.mode "bundled" }}{{ $sources = append $sources (dict "name" "keycloak" "expr" (printf "up{namespace=%q, job=%q}" $ns (printf "%s-keycloak" $full))) }}{{ end }}
+        {{- if eq .Values.sfu.mode "scaleway" }}{{ $sources = append $sources (dict "name" "sfu-controlplane" "expr" (printf "up{namespace=%q, job=%q}" $ns (printf "%s-sfu-controlplane" $full))) }}{{ end }}
+        {{- if .Values.transcoding.enabled }}{{ $sources = append $sources (dict "name" "queue-relay" "expr" (printf "ochocast_queue_up{namespace=%q, pod=~%q}" $ns (printf "%s-ffmpeg-.*" $full))) }}{{ end }}
+        # A monitor Prometheus does not select yields no series, and the alerts built on it stay silent.
+        {{- range $sources }}
+        - alert: OchocastMetricsMissing
+          expr: absent({{ .expr }})
+          for: 15m
+          labels: { severity: warning, source: {{ .name }} }
+          annotations:
+            summary: "Prometheus collects no {{ .name }} metrics from Ochocast {{ $ns }}"
+            description: "Its ServiceMonitor or PodMonitor exists but yields no target, so the alerts that use it cannot fire. Check that Prometheus selects it (kube-prometheus-stack: *SelectorNilUsesHelmValues false, or metrics.serviceMonitor.labels), and the targets page of Prometheus."
+        {{- end }}
+        {{- end }}
         {{- if and (eq .Values.postgresql.mode "bundled") .Values.postgresql.bundled.backup.enabled }}
         - alert: OchocastBackupFailed
           expr: kube_job_status_failed{namespace="{{ $ns }}", job_name=~"{{ $full }}-postgresql-backup-.*"} > 0
