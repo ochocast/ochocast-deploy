@@ -13,6 +13,10 @@ Chart versions (`charts/ochocast/Chart.yaml`). Upgrade notes: [`docs/upgrading.m
   Docker's containerd image store: `k3d image import` reported success and the pods stayed in
   `ImagePullBackOff` until the install timed out. `tests/k3d.sh` and `tests/media.sh` now check that
   the node holds every imported image, and stop with k3d's output when it does not.
+- Scaleway: `datastores` has a `force_destroy` variable (default `false`, media files kept), and
+  `infra/scaleway/README.md` a "Tear down" section a person follows. A plain `tofu destroy` left the
+  Block Storage volumes of the PersistentVolumeClaims and any SFU worker billing, and S3 refuses to
+  delete a bucket that still holds files.
 
 ## 0.7.0
 

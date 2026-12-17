@@ -74,3 +74,9 @@ variable "db_backup_retention_days" {
   type        = number
   default     = 14
 }
+
+variable "force_destroy" {
+  description = "true deletes every file of the media buckets when they are destroyed. Keep false; a person sets true only in the plan that tears an environment down (../README.md, Tear down)."
+  type        = bool
+  default     = false
+}
